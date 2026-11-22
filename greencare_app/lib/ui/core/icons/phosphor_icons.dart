@@ -1,0 +1,131 @@
+import 'package:flutter/widgets.dart';
+
+const String _regFont = 'PhosphorRegular';
+const String _fillFont = 'PhosphorFill';
+
+/// Phosphor Regular icons using [IconData] directly so the app stays compatible
+/// with Dart 3.12+ where [IconData] is a `final class`.
+abstract final class PhosphorIconsRegular {
+  static const IconData arrowRight =
+      IconData(0xe06c, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData arrowsClockwise =
+      IconData(0xe094, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData bell =
+      IconData(0xe0ce, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData camera =
+      IconData(0xe10e, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData caretRight =
+      IconData(0xe13a, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData chatCircleDots =
+      IconData(0xe16c, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData check =
+      IconData(0xe182, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData checkCircle =
+      IconData(0xe184, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData clock =
+      IconData(0xe19a, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData clockCounterClockwise =
+      IconData(0xe1a0, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData cloudRain =
+      IconData(0xe1b4, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData cpu =
+      IconData(0xe610, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData deviceMobile =
+      IconData(0xe1e0, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData drop =
+      IconData(0xe210, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData dropHalf =
+      IconData(0xe566, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData envelope =
+      IconData(0xe214, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData eye =
+      IconData(0xe220, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData eyeSlash =
+      IconData(0xe224, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData fire =
+      IconData(0xe242, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData globe =
+      IconData(0xe288, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData house =
+      IconData(0xe2c2, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData image =
+      IconData(0xe2ca, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData leaf =
+      IconData(0xe2da, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData lightbulb =
+      IconData(0xe2dc, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData lock =
+      IconData(0xe2fa, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData microphone =
+      IconData(0xe326, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData moon =
+      IconData(0xe330, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData plant =
+      IconData(0xebae, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData plus =
+      IconData(0xe3d4, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData scan =
+      IconData(0xebb6, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData shieldCheck =
+      IconData(0xe40c, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData signOut =
+      IconData(0xe42a, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData slidersHorizontal =
+      IconData(0xe434, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData sparkle =
+      IconData(0xe6a2, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData speakerHigh =
+      IconData(0xe44a, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData sun =
+      IconData(0xe472, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData sunDim =
+      IconData(0xe474, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData sunHorizon =
+      IconData(0xe5b6, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData thermometerSimple =
+      IconData(0xe5cc, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData translate =
+      IconData(0xe4a2, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData warningOctagon =
+      IconData(0xe4e4, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData waveform =
+      IconData(0xe802, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData waves =
+      IconData(0xe6de, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData wifiHigh =
+      IconData(0xe4ea, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData wind =
+      IconData(0xe5d2, fontFamily: _regFont, matchTextDirection: true);
+  static const IconData x =
+      IconData(0xe4f6, fontFamily: _regFont, matchTextDirection: true);
+}
+
+/// Phosphor Fill icons using [IconData] directly.
+abstract final class PhosphorIconsFill {
+  static const IconData bell =
+      IconData(0xe0ce, fontFamily: _fillFont, matchTextDirection: true);
+  static const IconData chatCircleDots =
+      IconData(0xe16c, fontFamily: _fillFont, matchTextDirection: true);
+  static const IconData checkCircle =
+      IconData(0xe184, fontFamily: _fillFont, matchTextDirection: true);
+  static const IconData cloudRain =
+      IconData(0xe1b4, fontFamily: _fillFont, matchTextDirection: true);
+  static const IconData drop =
+      IconData(0xe210, fontFamily: _fillFont, matchTextDirection: true);
+  static const IconData dropHalf =
+      IconData(0xe566, fontFamily: _fillFont, matchTextDirection: true);
+  static const IconData fire =
+      IconData(0xe242, fontFamily: _fillFont, matchTextDirection: true);
+  static const IconData house =
+      IconData(0xe2c2, fontFamily: _fillFont, matchTextDirection: true);
+  static const IconData leaf =
+      IconData(0xe2da, fontFamily: _fillFont, matchTextDirection: true);
+  static const IconData paperPlaneRight =
+      IconData(0xe396, fontFamily: _fillFont, matchTextDirection: true);
+  static const IconData slidersHorizontal =
+      IconData(0xe434, fontFamily: _fillFont, matchTextDirection: true);
+  static const IconData stop =
+      IconData(0xe46c, fontFamily: _fillFont, matchTextDirection: true);
+  static const IconData waves =
+      IconData(0xe6de, fontFamily: _fillFont, matchTextDirection: true);
+}

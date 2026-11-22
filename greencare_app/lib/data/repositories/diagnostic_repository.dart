@@ -1,0 +1,88 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import '../../domain/models/diagnostic.dart';
+import '../services/backend_api_client.dart';
+import '../services/plant_detector.dart';
+import '../services/yolo_decoder.dart';
+
+enum AnalysisStep { upload, detect, plan }
+
+/// Frontend plant disease diagnostic repository running `plant_detector_int8.tflite`
+/// directly on-device via LiteRT WASM (Web) or TFLite (Android/iOS).
+class DiagnosticRepository {
+  DiagnosticRepository({
+    this.stepDelay = const Duration(milliseconds: 220),
+    BackendApiClient? apiClient,
+  }) : _api = apiClient;
+
+  final Duration stepDelay;
+  final BackendApiClient? _api;
+  int _seq = 0;
+
+  final List<LeafDiagnostic> _history = [];
+
+  List<LeafDiagnostic> get history => List.unmodifiable(_history);
+
+  Future<void> warmup() => PlantDetector.warmup();
+
+  Future<LeafDiagnostic> analyse({
+    required Uint8List imageBytes,
+    required void Function(AnalysisStep step) onStep,
+  }) async {
+    onStep(AnalysisStep.upload);
+    await Future<void>.delayed(stepDelay);
+
+    onStep(AnalysisStep.detect);
+    final outcome = await PlantDetector.detect(imageBytes);
+
+    onStep(AnalysisStep.plan);
+    await Future<void>.delayed(stepDelay);
+
+    final detections = outcome.detections;
+    final top = detections.isNotEmpty ? detections.first : null;
+    final rawLabel = top?.label ?? 'No disease detected';
+    final disease = top != null
+        ? YoloDecoder.toLeafDisease(top.label)
+        : LeafDisease.healthy;
+    final confidence = top?.confidence ?? 1.0;
+    final steps = top != null
+        ? YoloDecoder.treatmentFor(top.label)
+        : const [TreatmentStep.keep, TreatmentStep.monitor];
+
+    final result = LeafDiagnostic(
+      id: 'diag-${_seq++}',
+      disease: disease,
+      confidence: confidence,
+      steps: steps,
+      analysedAt: DateTime.now(),
+      imageSeed: imageBytes.lengthInBytes,
+      rawLabel: rawLabel,
+      detections: detections,
+      imageBytes: imageBytes,
+      imageWidth: outcome.imageWidth,
+      imageHeight: outcome.imageHeight,
+      modelName: outcome.modelName,
+    );
+    _history.insert(0, result);
+
+    final api = _api;
+    if (api != null &&
+        api.hasToken &&
+        top != null &&
+        !top.isHealthy) {
+      unawaited(
+        api
+            .postAnomaly(
+              zoneId: 'zone_1',
+              plantId: 'mobile_scan',
+              anomalyType: top.label,
+              confidence: top.confidence,
+            )
+            .catchError((_) => <String, dynamic>{}),
+      );
+    }
+
+    return result;
+  }
+}

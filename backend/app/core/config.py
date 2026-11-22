@@ -1,0 +1,52 @@
+"""Application configuration loaded from environment variables."""
+
+from functools import lru_cache
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime settings for the GreenCare backend."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    APP_ENV: str = "development"
+    DEMO_MODE: bool = True
+    FIREBASE_CREDENTIALS_PATH: str = ""
+    FIREBASE_DATABASE_URL: str = ""
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-2.5-flash"
+    WEATHER_API_KEY: str = ""
+    GREENHOUSE_LAT: float = 35.8925
+    GREENHOUSE_LON: float = 10.5809
+    TELEMETRY_SIM_INTERVAL_SECONDS: int = 6
+    ARCHIVER_INTERVAL_MINUTES: int = 15
+    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+    DEMO_ADMIN_EMAIL: str = "admin@greencare.tn"
+    DEMO_ADMIN_PASSWORD: str = "GreenCare2026!"
+    DEMO_TOKEN_SECRET: str = "greencare-local-dev-secret-change-me"
+    LOCAL_STORE_PATH: str = "data/local_store.json"
+
+    @property
+    def firebase_enabled(self) -> bool:
+        """Return True only when Firebase Admin credentials and RTDB URL are active."""
+        if self.DEMO_MODE:
+            return False
+        if not self.FIREBASE_CREDENTIALS_PATH or not self.FIREBASE_DATABASE_URL.strip():
+            return False
+        return Path(self.FIREBASE_CREDENTIALS_PATH).is_file()
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Parse comma-separated CORS origins."""
+        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings."""
+    return Settings()

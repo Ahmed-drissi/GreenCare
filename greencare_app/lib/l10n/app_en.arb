@@ -1,0 +1,333 @@
+{
+  "@@locale": "en",
+  "appName": "GreenCare",
+  "tagline": "Your greenhouse, watched over day and night.",
+
+  "loginTitle": "Sign in to your greenhouse",
+  "loginSubtitle": "Monitor sensors, irrigate and talk to the agronomist from anywhere.",
+  "emailLabel": "Email",
+  "emailHint": "name@farm.tn",
+  "emailHelper": "The address registered by your administrator.",
+  "passwordLabel": "Password",
+  "passwordHint": "At least 6 characters",
+  "showPassword": "Show password",
+  "hidePassword": "Hide password",
+  "signIn": "Sign in",
+  "signingIn": "Signing in",
+  "errorEmailRequired": "Enter your email address.",
+  "errorEmailInvalid": "This email address doesn't look valid.",
+  "errorPasswordRequired": "Enter your password.",
+  "errorPasswordShort": "Password must have at least 6 characters.",
+  "errorInvalidCredentials": "Incorrect email or password. Try again.",
+  "demoCredentialsHint": "Demo mode: any valid email and a 6+ character password.",
+  "forgotPassword": "Forgot password?",
+
+  "navHome": "Home",
+  "navControl": "Control",
+  "navAssistant": "Assistant",
+  "navDiagnose": "Diagnose",
+  "navAlerts": "Alerts",
+
+  "greetingMorning": "Good morning",
+  "greetingAfternoon": "Good afternoon",
+  "greetingEvening": "Good evening",
+  "ledGreen": "All systems nominal",
+  "ledOrange": "Attention required",
+  "ledRed": "Critical, act now",
+  "microclimate": "Microclimate",
+  "airTemperature": "Air temp.",
+  "airHumidity": "Air humidity",
+  "luminosity": "Light",
+  "soilMoisture": "Soil moisture",
+  "averageSoilMoisture": "Average soil moisture",
+  "waterTank": "Water reservoir",
+  "tankLiters": "{liters} L of {capacity} L",
+  "@tankLiters": {
+    "placeholders": {
+      "liters": {"type": "int"},
+      "capacity": {"type": "int"}
+    }
+  },
+  "tankLowHint": "Refill below 20% to keep irrigation running.",
+  "safetySensors": "Safety",
+  "rainSensor": "Rain",
+  "rainDry": "Dry",
+  "rainDetected": "Raining",
+  "coSensor": "CO / smoke",
+  "coNormal": "Normal",
+  "coDanger": "Danger",
+  "zonesAndPots": "Zones & pots",
+  "stageChild": "Seedling",
+  "stageAdult": "Adult",
+  "lightToday": "{done} h of {target} h light",
+  "@lightToday": {
+    "placeholders": {
+      "done": {"type": "String"},
+      "target": {"type": "int"}
+    }
+  },
+  "updatedAgo": "Live, updated {seconds}s ago",
+  "@updatedAgo": {
+    "placeholders": {
+      "seconds": {"type": "int"}
+    }
+  },
+  "retry": "Retry",
+  "connectionError": "Can't reach the greenhouse",
+  "connectionErrorBody": "The ESP32 gateway didn't answer. Check the Wi-Fi bridge, then retry.",
+  "trend24h": "Last 24 h",
+  "nextIrrigation": "Next AI irrigation",
+  "nextIrrigationValue": "in {minutes} min",
+  "@nextIrrigationValue": {
+    "placeholders": {
+      "minutes": {"type": "int"}
+    }
+  },
+
+  "speciesTomato": "Tomatoes",
+  "speciesBasil": "Basil",
+  "speciesLettuce": "Lettuce",
+  "speciesStrawberry": "Strawberries",
+  "speciesPepper": "Peppers",
+  "moistureDry": "Dry",
+  "moistureOk": "Optimal",
+  "moistureWet": "Saturated",
+  "zoneLabel": "Zone {code}",
+  "@zoneLabel": {
+    "placeholders": {
+      "code": {"type": "String"}
+    }
+  },
+  "potsCount": "{count, plural, =1{1 pot} other{{count} pots}}",
+  "@potsCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+
+  "controlTitle": "Greenhouse control",
+  "controlSubtitle": "Manual overrides run on top of the AI autopilot.",
+  "waterNow": "Water now",
+  "stopWatering": "Stop",
+  "wateringActive": "Watering",
+  "safetyAutoStop": "Safety auto-stop",
+  "safetyAutoStopBody": "The pump stops by itself after {seconds}s so roots never flood.",
+  "@safetyAutoStopBody": {
+    "placeholders": {
+      "seconds": {"type": "int"}
+    }
+  },
+  "selectZone": "Target zone",
+  "wateringDuration": "Duration",
+  "secondsShort": "{seconds}s",
+  "@secondsShort": {
+    "placeholders": {
+      "seconds": {"type": "int"}
+    }
+  },
+  "actuators": "Actuators",
+  "actuatorPump": "Pump",
+  "actuatorValve": "Solenoid valve",
+  "actuatorLed": "Grow lights",
+  "actuatorRoof": "Sliding roof",
+  "actuatorVents": "Ventilation",
+  "modeAuto": "Auto",
+  "modeManual": "Manual",
+  "stateOn": "On",
+  "stateOff": "Off",
+  "stateOpen": "Open",
+  "stateClosed": "Closed",
+  "stateError": "Fault",
+  "autoRuleLed": "Follows the photoperiod of each growth stage",
+  "autoRuleRoof": "Closes automatically when rain is detected",
+  "autoRuleVents": "Opens above 30 °C or 80% humidity",
+  "autoRulePump": "Driven by soil moisture and the irrigation model",
+  "autoRuleValve": "Opens per zone during irrigation",
+  "growthStage": "Growth stage",
+  "growthStageBody": "Sets the daily LED photoperiod: seedlings 16 h, adults 14 h.",
+  "photoperiod": "{hours} h / day",
+  "@photoperiod": {
+    "placeholders": {
+      "hours": {"type": "int"}
+    }
+  },
+  "wateringBlockedTank": "Reservoir too low to water safely.",
+  "wateringStarted": "Watering started",
+  "wateringStopped": "Watering stopped",
+  "manualOverrideNotice": "Manual mode pauses the AI for this actuator.",
+
+  "alertsTitle": "Alerts",
+  "alertsSubtitle": "{count, plural, =0{Nothing needs your attention} =1{1 active alert} other{{count} active alerts}}",
+  "@alertsSubtitle": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "filterAll": "All",
+  "severityCritical": "Critical",
+  "severityWarning": "Warning",
+  "severityInfo": "Info",
+  "acknowledge": "Acknowledge",
+  "resolved": "Resolved",
+  "noAlertsTitle": "All clear",
+  "noAlertsBody": "No active alerts. GreenCare keeps watching every sensor and notifies you the moment something drifts.",
+  "alertLeakTitle": "Water leak detected",
+  "alertLeakBody": "Flow continues while valves are closed in {zone}. Main valve shut automatically.",
+  "@alertLeakBody": {
+    "placeholders": {
+      "zone": {"type": "String"}
+    }
+  },
+  "alertTankLowTitle": "Reservoir almost empty",
+  "alertTankLowBody": "Only {percent}% left. Refill before the next irrigation cycle.",
+  "@alertTankLowBody": {
+    "placeholders": {
+      "percent": {"type": "int"}
+    }
+  },
+  "alertCoTitle": "CO / smoke detected",
+  "alertCoBody": "{ppm} ppm measured. Emergency sprinklers activated automatically.",
+  "@alertCoBody": {
+    "placeholders": {
+      "ppm": {"type": "int"}
+    }
+  },
+  "alertRainTitle": "Rain detected, roof closed",
+  "alertRainBody": "The sliding roof closed to protect the crops.",
+  "alertHeatTitle": "High temperature",
+  "alertHeatBody": "{temp} °C inside. Ventilation opened automatically.",
+  "@alertHeatBody": {
+    "placeholders": {
+      "temp": {"type": "String"}
+    }
+  },
+  "alertWateringDoneTitle": "Irrigation complete",
+  "alertWateringDoneBody": "{zone} received {seconds}s of watering.",
+  "@alertWateringDoneBody": {
+    "placeholders": {
+      "zone": {"type": "String"},
+      "seconds": {"type": "int"}
+    }
+  },
+  "justNow": "Just now",
+  "minutesAgo": "{minutes} min ago",
+  "@minutesAgo": {
+    "placeholders": {
+      "minutes": {"type": "int"}
+    }
+  },
+  "hoursAgo": "{hours} h ago",
+  "@hoursAgo": {
+    "placeholders": {
+      "hours": {"type": "int"}
+    }
+  },
+  "emergencyTitle": "Fire / CO emergency",
+  "emergencyBody": "Forced sprinkling is active. Keep clear of the greenhouse and check on site.",
+  "emergencyDismiss": "I'm handling it",
+
+  "assistantTitle": "Agronomist",
+  "assistantSubtitle": "AI assistant reading your live sensors",
+  "askHint": "Ask about watering, climate, diseases",
+  "send": "Send",
+  "listening": "Listening",
+  "voiceInput": "Voice input",
+  "stopListening": "Stop listening",
+  "playAnswer": "Read aloud",
+  "stopPlayback": "Stop reading",
+  "suggestion1": "Should I water today?",
+  "suggestion2": "Why is zone B drying out?",
+  "suggestion3": "Is it too hot for tomatoes?",
+  "proposedAction": "Proposed action",
+  "actionWaterZone": "Water {zone} for {seconds}s",
+  "@actionWaterZone": {
+    "placeholders": {
+      "zone": {"type": "String"},
+      "seconds": {"type": "int"}
+    }
+  },
+  "confirmExecute": "Confirm & run",
+  "cancel": "Cancel",
+  "actionExecuted": "Executed",
+  "actionCancelled": "Cancelled",
+  "history": "History",
+  "newConversation": "New conversation",
+  "noHistoryTitle": "No past conversations",
+  "noHistoryBody": "Conversations with the agronomist are saved here so you can pick them up later.",
+  "thinking": "Reading sensor data",
+  "assistantWelcome": "Hello {name}. I'm watching {greenhouse} in real time. Ask me anything about your crops.",
+  "@assistantWelcome": {
+    "placeholders": {
+      "name": {"type": "String"},
+      "greenhouse": {"type": "String"}
+    }
+  },
+  "messagesCount": "{count, plural, =1{1 message} other{{count} messages}}",
+  "@messagesCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+
+  "diagnoseTitle": "Leaf diagnostic",
+  "diagnoseSubtitle": "Photograph a suspicious leaf. Vision AI identifies the disease, the agronomist writes the treatment.",
+  "takePhoto": "Take photo",
+  "fromGallery": "Gallery",
+  "linkedPlant": "Linked plant",
+  "analyzing": "Analysing leaf",
+  "analyzeStep1": "Uploading image",
+  "analyzeStep2": "Detecting symptoms",
+  "analyzeStep3": "Writing treatment plan",
+  "resultDetected": "Detected",
+  "confidence": "{percent}% confidence",
+  "@confidence": {
+    "placeholders": {
+      "percent": {"type": "int"}
+    }
+  },
+  "treatmentPlan": "Treatment plan",
+  "diseaseMildew": "Downy mildew",
+  "diseaseMildewBody": "Fungal-like infection favoured by humid nights. Yellow patches on top, grey down underneath.",
+  "diseaseBlight": "Early blight",
+  "diseaseBlightBody": "Concentric brown rings on older leaves, spreading upward in warm, wet conditions.",
+  "diseaseHealthy": "Healthy leaf",
+  "diseaseHealthyBody": "No disease pattern found. Colour and texture are within normal range.",
+  "treatIsolate": "Isolate the affected pot from neighbouring plants.",
+  "treatHumidity": "Lower air humidity under 70%: ventilation switched to auto.",
+  "treatFoliar": "Stop foliar watering; irrigate at the root only.",
+  "treatRemove": "Remove infected leaves and dispose of them, do not compost.",
+  "treatCopper": "Apply a copper-based treatment in the evening.",
+  "treatMonitor": "Re-scan in 72 h to track progress.",
+  "treatKeep": "Keep the current irrigation and light schedule.",
+  "applyAdjustments": "Apply climate adjustments",
+  "adjustmentsApplied": "Climate adjustments applied",
+  "newScan": "New scan",
+  "diagnosticHistory": "Previous scans",
+  "noDiagnosticsTitle": "No scans yet",
+  "noDiagnosticsBody": "Your leaf analyses will appear here together with their treatment plans.",
+  "mockImageNotice": "Demo image, camera integration comes with the backend phase.",
+
+  "settingsTitle": "Settings",
+  "language": "Language",
+  "languageFr": "Français",
+  "languageEn": "English",
+  "theme": "Appearance",
+  "themeLight": "Light",
+  "themeDark": "Dark",
+  "themeSystem": "System",
+  "account": "Account",
+  "greenhouseLabel": "Greenhouse",
+  "signOut": "Sign out",
+  "demoSimulator": "Demo simulator",
+  "demoSimulatorBody": "Preview edge states during design review.",
+  "simulateLoading": "Reload (skeleton state)",
+  "simulateError": "Connection error",
+  "simulateCo": "CO / fire emergency",
+  "simulateLeak": "Water leak",
+  "simulateTankLow": "Low reservoir",
+  "simulateRain": "Rain shower",
+  "resetDemo": "Reset demo data",
+  "mockDataNotice": "Synthetic demo data, not connected to a real greenhouse.",
+  "settingsOpen": "Open settings",
+  "openAlerts": "Open alerts"
+}

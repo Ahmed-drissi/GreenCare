@@ -1,0 +1,124 @@
+export interface ZoneMeta {
+  id: string;
+  name: string;
+  location: string;
+  species: string;
+  growth_stage: "CHILD" | "ADULT";
+  plant_count: number;
+  created_at: number;
+}
+
+export interface LiveTelemetryReading {
+  soil_moisture: number;
+  temperature: number;
+  air_humidity: number;
+  luminosity: number;
+  water_tank_level: number;
+  co_level: number;
+  rain: boolean;
+  last_updated: number;
+}
+
+export interface ZoneActuators {
+  pump: { state: boolean; auto_cutoff_sec: number; started_at?: number | null };
+  roof_hatch: { state: boolean };
+  ventilation: { state: boolean };
+  led_lights: { state: boolean; mode: "AUTO_16H" | "AUTO_14H" | "MANUAL" };
+}
+
+export interface ActiveAnomaly {
+  id?: string;
+  zone_id: string;
+  plant_id: string;
+  anomaly_type: string;
+  confidence: number;
+  timestamp: number;
+  acknowledged: boolean;
+}
+
+export interface AnomalyLog {
+  id: string;
+  zone_id: string;
+  plant_id: string;
+  anomaly_type: string;
+  confidence: number;
+  timestamp: number;
+  user_action_taken: string;
+}
+
+export interface LiveSnapshot {
+  mode: "firebase" | "local_simulator";
+  zones: ZoneMeta[];
+  live_telemetry: Record<string, LiveTelemetryReading>;
+  actuators: Record<string, ZoneActuators>;
+  active_anomalies: Record<string, ActiveAnomaly>;
+}
+
+export interface TelemetryHistoryRecord {
+  id?: string;
+  zone_id: string;
+  timestamp: number;
+  soil_moisture: number;
+  temperature: number;
+  air_humidity: number;
+  luminosity: number;
+  water_tank_level: number;
+  co_level: number;
+  rain: boolean;
+}
+
+export interface GreenCareUser {
+  uid: string;
+  email: string;
+  name: string;
+  role: "admin" | "user";
+  status: "active" | "suspended";
+  created_at?: number;
+}
+
+export interface DailyWaterPrediction {
+  date: string;
+  predicted_ml: number;
+  recommended_pump_seconds: number;
+  rain_expected_mm: number;
+  temp_max_c: number;
+  et0_mm: number;
+  action: "IRRIGATE" | "SKIP_RAIN" | "MONITOR";
+}
+
+export interface WaterPredictionResponse {
+  zone_id: string;
+  zone_name: string;
+  growth_stage: "CHILD" | "ADULT";
+  plant_count: number;
+  weather_source: string;
+  current_telemetry: LiveTelemetryReading;
+  total_5day_ml: number;
+  today_recommended_ml: number;
+  today_recommended_pump_seconds: number;
+  daily_schedule: DailyWaterPrediction[];
+  summary: string;
+  model_r2: number;
+  execution_result?: Record<string, unknown> | null;
+}
+
+export interface MlMetricsResponse {
+  model_type: string;
+  n_samples: number;
+  train_size: number;
+  test_size: number;
+  r2_score: number;
+  mae_ml: number;
+  rmse_ml: number;
+  feature_importances: Record<string, number>;
+  trained_at: number;
+}
+
+export interface ChatResponse {
+  conversation_id: string;
+  zone_id: string;
+  provider: string;
+  reply: string;
+  tool_calls: Array<Record<string, unknown>>;
+  action_suggested: Record<string, unknown> | null;
+}

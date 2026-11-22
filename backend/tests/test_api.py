@@ -1,0 +1,350 @@
+"""Comprehensive API & background-task test suite for the GreenCare backend."""
+
+from __future__ import annotations
+
+import csv
+import io
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.config import get_settings
+from app.core.firebase import DataStore, set_datastore_for_tests
+from app.main import create_app
+from app.tasks.archiver import archive_telemetry_snapshot
+from app.tasks.telemetry_simulator import simulate_telemetry_step
+
+
+@pytest.fixture()
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DEMO_MODE", "true")
+    get_settings.cache_clear()
+    settings = get_settings()
+    store = DataStore(settings=settings, local_store_path=tmp_path / "test_store.json")
+    set_datastore_for_tests(store)
+    app = create_app()
+    with TestClient(app) as tc:
+        yield tc, store
+    set_datastore_for_tests(None)
+    get_settings.cache_clear()
+
+
+def _login(tc: TestClient, email: str, password: str) -> str:
+    resp = tc.post("/api/v1/admin/demo-login", json={"email": email, "password": password})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["access_token"]
+
+
+def test_health_and_scheduler(client):
+    tc, _ = client
+    resp = tc.get("/health")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "ok"
+    assert data["mode"] == "local_simulator"
+    assert data["scheduler_running"] is True
+    assert data["zone_count"] == 4
+
+
+def test_rbac_and_user_crud(client):
+    tc, _ = client
+    settings = get_settings()
+
+    # Unauthenticated request -> 401
+    assert tc.get("/api/v1/admin/users").status_code == 401
+
+    # Standard user -> 403 on admin endpoints
+    user_token = _login(tc, "exploitant@greencare.tn", "Exploitant2026!")
+    assert tc.get("/api/v1/admin/users", headers={"Authorization": f"Bearer {user_token}"}).status_code == 403
+
+    # Suspended user cannot log in -> 403
+    suspended_login = tc.post(
+        "/api/v1/admin/demo-login",
+        json={"email": "technicien@greencare.tn", "password": "Tech2026!"},
+    )
+    assert suspended_login.status_code == 403
+
+    # Admin login -> 200 & CRUD
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    list_resp = tc.get("/api/v1/admin/users", headers=headers)
+    assert list_resp.status_code == 200
+    assert list_resp.json()["count"] >= 3
+
+    create_resp = tc.post(
+        "/api/v1/admin/users",
+        headers=headers,
+        json={
+            "email": "nouveau@greencare.tn",
+            "password": "Password123!",
+            "name": "Nadia Khelil",
+            "role": "user",
+        },
+    )
+    assert create_resp.status_code == 201
+    created_uid = create_resp.json()["user"]["uid"]
+
+    patch_resp = tc.patch(
+        f"/api/v1/admin/users/{created_uid}",
+        headers=headers,
+        json={"role": "admin", "status": "suspended"},
+    )
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["user"]["role"] == "admin"
+    assert patch_resp.json()["user"]["status"] == "suspended"
+
+    del_resp = tc.delete(f"/api/v1/admin/users/{created_uid}", headers=headers)
+    assert del_resp.status_code == 200
+    assert del_resp.json()["deleted"] is True
+
+
+def test_simulator_evaporation_pump_hydration_and_auto_cutoff(client):
+    _, store = client
+    base_ts = 1_800_000_000
+
+    # Ensure pump is off -> moisture should decrease via evaporation
+    store.update_actuator("zone_1", "pump", {"state": False, "started_at": None})
+    before_off = store.get_live_telemetry("zone_1")["soil_moisture"]
+    simulate_telemetry_step(store=store, now_ts=base_ts)
+    after_off = store.get_live_telemetry("zone_1")["soil_moisture"]
+    assert after_off < before_off
+
+    # Turn pump on with 30s auto-cutoff -> moisture rises on step
+    store.update_actuator("zone_1", "pump", {"state": True, "auto_cutoff_sec": 30, "started_at": base_ts})
+    before_on = store.get_live_telemetry("zone_1")["soil_moisture"]
+    simulate_telemetry_step(store=store, now_ts=base_ts + 6)
+    after_on = store.get_live_telemetry("zone_1")["soil_moisture"]
+    assert after_on > before_on
+    assert store.get_actuators("zone_1")["pump"]["state"] is True
+
+    # After auto_cutoff_sec elapses -> pump automatically shuts off
+    simulate_telemetry_step(store=store, now_ts=base_ts + 35)
+    assert store.get_actuators("zone_1")["pump"]["state"] is False
+
+
+def test_archiver_history_and_csv_export(client):
+    tc, store = client
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    before_count = tc.get("/api/v1/telemetry/history?zone_id=zone_1&limit=1000", headers=headers).json()["count"]
+    archived = archive_telemetry_snapshot(store=store, now_ts=1_800_000_900)
+    assert len(archived) == 4
+
+    after_resp = tc.get("/api/v1/telemetry/history?zone_id=zone_1&limit=1000", headers=headers)
+    assert after_resp.status_code == 200
+    assert after_resp.json()["count"] == before_count + 1
+
+    csv_resp = tc.get("/api/v1/telemetry/history/export?zone_id=zone_1&limit=50", headers=headers)
+    assert csv_resp.status_code == 200
+    assert "text/csv" in csv_resp.headers["content-type"]
+    rows = list(csv.DictReader(io.StringIO(csv_resp.text)))
+    assert len(rows) > 0
+    assert {"zone_id", "soil_moisture", "temperature", "air_humidity"}.issubset(rows[0].keys())
+
+
+def test_ml_water_prediction_and_metrics(client):
+    tc, _ = client
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    metrics_resp = tc.get("/api/v1/ml/metrics", headers=headers)
+    assert metrics_resp.status_code == 200
+    metrics = metrics_resp.json()
+    assert metrics["r2_score"] > 0.85
+    assert metrics["n_samples"] == 1200
+
+    pred_resp = tc.post(
+        "/api/v1/ml/predict-water-need",
+        headers=headers,
+        json={"zone_id": "zone_2", "execute_now": False},
+    )
+    assert pred_resp.status_code == 200
+    pred = pred_resp.json()
+    assert pred["zone_id"] == "zone_2"
+    assert len(pred["daily_schedule"]) == 5
+    assert pred["total_5day_ml"] >= 0
+
+
+def test_agronomist_chat_triggers_pump_in_rtdb(client):
+    tc, store = client
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    assert store.get_actuators("zone_2")["pump"]["state"] is False
+    chat_resp = tc.post(
+        "/api/v1/assistant/chat",
+        headers=headers,
+        json={"message": "Arrose la zone 2 pendant 25 secondes", "zone_id": "zone_2"},
+    )
+    assert chat_resp.status_code == 200
+    body = chat_resp.json()
+    assert len(body["tool_calls"]) == 1
+    assert body["tool_calls"][0]["executed"] is True
+    assert body["tool_calls"][0]["duration_seconds"] == 25
+    assert store.get_actuators("zone_2")["pump"]["state"] is True
+    assert store.get_actuators("zone_2")["pump"]["auto_cutoff_sec"] == 25
+
+
+def test_anomaly_ingestion_and_acknowledgement(client):
+    tc, _ = client
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    create_resp = tc.post(
+        "/api/v1/telemetry/anomalies",
+        headers=headers,
+        json={
+            "zone_id": "zone_3",
+            "plant_id": "plant_21",
+            "anomaly_type": "Corn_Gray_leaf_spot",
+            "confidence": 0.91,
+        },
+    )
+    assert create_resp.status_code == 201
+    alert_id = create_resp.json()["alert_id"]
+
+    ack_resp = tc.patch(
+        f"/api/v1/telemetry/anomalies/{alert_id}/acknowledge",
+        headers=headers,
+        json={"user_action_taken": "FUNGICIDE_APPLIED"},
+    )
+    assert ack_resp.status_code == 200
+    assert ack_resp.json()["alert"]["acknowledged"] is True
+
+
+def test_esp32_automation_rules(client):
+    from app.tasks.telemetry_simulator import evaluate_esp32_automation
+
+    _, store = client
+    base_ts = 1_800_000_000
+
+    # 1. Moisture < 30% -> auto pump starts; moisture >= 68% -> auto pump stops
+    z2 = store.get_live_telemetry("zone_2")
+    z2["soil_moisture"] = 25.0
+    store.set_live_telemetry("zone_2", z2)
+    evaluate_esp32_automation(store=store, now_ts=base_ts)
+    assert store.get_actuators("zone_2")["pump"]["state"] is True
+    assert store.get_actuators("zone_2")["pump"]["is_auto"] is True
+
+    z2["soil_moisture"] = 69.0
+    store.set_live_telemetry("zone_2", z2)
+    evaluate_esp32_automation(store=store, now_ts=base_ts + 5)
+    assert store.get_actuators("zone_2")["pump"]["state"] is False
+
+    # 2. Heat wave (> 30C) -> ventilation turns on automatically
+    z1 = store.get_live_telemetry("zone_1")
+    z1["temperature"] = 33.5
+    store.set_live_telemetry("zone_1", z1)
+    evaluate_esp32_automation(store=store, now_ts=base_ts + 10)
+    assert store.get_actuators("zone_1")["ventilation"]["state"] is True
+
+    # 3. Rain hysteresis: < 45% opens roof_hatch, >= 64% across all zones closes roof_hatch
+    for zid in ("zone_1", "zone_2", "zone_3", "zone_4"):
+        r = store.get_live_telemetry(zid)
+        r["rain"] = True
+        r["soil_moisture"] = 40.0 if zid == "zone_1" else 65.0
+        store.set_live_telemetry(zid, r)
+    evaluate_esp32_automation(store=store, now_ts=base_ts + 15)
+    assert store.get_actuators("zone_1")["roof_hatch"]["state"] is True
+    assert store.get_actuators("zone_1")["roof_hatch"]["rain_watering"] is True
+
+    r1 = store.get_live_telemetry("zone_1")
+    r1["soil_moisture"] = 65.0
+    store.set_live_telemetry("zone_1", r1)
+    evaluate_esp32_automation(store=store, now_ts=base_ts + 20)
+    assert store.get_actuators("zone_1")["roof_hatch"]["rain_watering"] is False
+    assert store.get_actuators("zone_1")["roof_hatch"]["state"] is False
+
+    # 4. CO emergency (>= 50 ppm) forces emergency pump, roof, and vents
+    r1["co_level"] = 180.0
+    store.set_live_telemetry("zone_1", r1)
+    evaluate_esp32_automation(store=store, now_ts=base_ts + 25)
+    assert store.get_actuators("zone_1")["pump"]["state"] is True
+    assert store.get_actuators("zone_1")["pump"]["is_emergency"] is True
+    assert store.get_actuators("zone_1")["ventilation"]["state"] is True
+    assert store.get_actuators("zone_1")["roof_hatch"]["state"] is True
+
+
+def test_simulate_event_endpoint(client):
+    tc, store = client
+    user_token = _login(tc, "exploitant@greencare.tn", "Exploitant2026!")
+    headers = {"Authorization": f"Bearer {user_token}"}
+
+    # auto_watering drops driest zone moisture & triggers pump automatically
+    r_auto = tc.post(
+        "/api/v1/telemetry/simulate-event",
+        headers=headers,
+        json={"event": "auto_watering", "zone_id": "zone_2"},
+    )
+    assert r_auto.status_code == 200
+    data_auto = r_auto.json()
+    assert data_auto["live_telemetry"]["zone_2"]["soil_moisture"] == 24.0
+    assert data_auto["actuators"]["zone_2"]["pump"]["state"] is True
+    assert data_auto["actuators"]["zone_2"]["pump"]["is_auto"] is True
+
+    # tank_low drops water tank & immediately cuts off active pump
+    r_tank = tc.post(
+        "/api/v1/telemetry/simulate-event",
+        headers=headers,
+        json={"event": "tank_low"},
+    )
+    assert r_tank.status_code == 200
+    assert r_tank.json()["live_telemetry"]["zone_2"]["water_tank_level"] == 8.0
+    assert r_tank.json()["actuators"]["zone_2"]["pump"]["state"] is False
+
+    # heat_wave -> vents ON
+    r_heat = tc.post(
+        "/api/v1/telemetry/simulate-event",
+        headers=headers,
+        json={"event": "heat_wave"},
+    )
+    assert r_heat.status_code == 200
+    assert r_heat.json()["actuators"]["zone_1"]["ventilation"]["state"] is True
+
+    # co_emergency -> emergency sprinkling & alert
+    r_co = tc.post(
+        "/api/v1/telemetry/simulate-event",
+        headers=headers,
+        json={"event": "co_emergency"},
+    )
+    assert r_co.status_code == 200
+    assert r_co.json()["actuators"]["zone_1"]["pump"]["is_emergency"] is True
+    assert "alert_co_emergency" in r_co.json()["active_anomalies"]
+
+    # leak -> leak alert created
+    r_leak = tc.post(
+        "/api/v1/telemetry/simulate-event",
+        headers=headers,
+        json={"event": "leak", "zone_id": "zone_2"},
+    )
+    assert r_leak.status_code == 200
+    assert "alert_water_leak" in r_leak.json()["active_anomalies"]
+
+    # rain -> rain enabled
+    r_rain = tc.post(
+        "/api/v1/telemetry/simulate-event",
+        headers=headers,
+        json={"event": "rain"},
+    )
+    assert r_rain.status_code == 200
+    assert r_rain.json()["live_telemetry"]["zone_1"]["rain"] is True
+
+    # reset -> restores nominal values and shuts off pumps
+    r_reset = tc.post(
+        "/api/v1/telemetry/simulate-event",
+        headers=headers,
+        json={"event": "reset"},
+    )
+    assert r_reset.status_code == 200
+    reset_data = r_reset.json()
+    assert reset_data["live_telemetry"]["zone_1"]["rain"] is False
+    assert reset_data["live_telemetry"]["zone_1"]["co_level"] == 15.0
+    assert reset_data["actuators"]["zone_1"]["pump"]["state"] is False
+    assert store.get_actuators("zone_1")["pump"]["is_emergency"] is False
