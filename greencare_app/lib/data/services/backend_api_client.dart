@@ -37,7 +37,7 @@ class BackendApiClient {
     ),
     this.firebaseApiKey = const String.fromEnvironment(
       'FIREBASE_API_KEY',
-      defaultValue: 'AIzaSyBEifOjtN9Gqn0l3fIEBFZORQLtU4tHL-s',
+      defaultValue: 'AIzaSyDJ0-JkI88EX9wI6mAzJ9ujdFbPrPg12cY',
     ),
   }) : _client = httpClient ?? http.Client();
 

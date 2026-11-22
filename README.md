@@ -1,14 +1,22 @@
 ## Backend
 ```shell
-cd backend && .venv\Scripts\uvicorn app.main:app --reload --port 8000
+cd backend 
+uv venv
+source .venv/bin/activate
+uv pip install -r requirements.txt
+uvicorn app.main:app --reload --port 8000
 ```
 
 ## Flutter App
 ```shell
-cd greencare_app && flutter run
+cd greencare_app 
+flutter pub get
+flutter run
 ```
 
 ## Web App
 ```shell
-cd web_app && npm run dev
+cd web_app 
+npm i
+npm run dev
 ```

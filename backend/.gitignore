@@ -5,3 +5,4 @@ __pycache__/
 serviceAccountKey.json
 data/
 .pytest_cache/
+/greencare-a2e1d-firebase-adminsdk-fbsvc-978db212f4.json
