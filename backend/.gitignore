@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+serviceAccountKey.json
+data/
+.pytest_cache/
