@@ -11,7 +11,7 @@ uvicorn app.main:app --reload --port 8000
 ```shell
 cd greencare_app 
 flutter pub get
-flutter run
+flutter run --dart-define-from-file=env.json   
 ```
 
 ## Web App
