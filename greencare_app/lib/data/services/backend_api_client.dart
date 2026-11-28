@@ -33,7 +33,7 @@ class BackendApiClient {
     http.Client? httpClient,
     this.baseUrl = const String.fromEnvironment(
       'API_BASE_URL',
-      defaultValue: 'http://127.0.0.1:8000/api/v1',
+      defaultValue: 'http://192.168.100.190:8000/api/v1',
     ),
     this.firebaseApiKey = const String.fromEnvironment(
       'FIREBASE_API_KEY',
