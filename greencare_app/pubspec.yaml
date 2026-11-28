@@ -46,6 +46,7 @@ dependencies:
   image_picker: ^1.2.4
   image: ^4.13.1
   tflite_flutter: ^0.12.1
+  path_provider: ^2.1.4
   web: ^1.1.1
 
 dev_dependencies:

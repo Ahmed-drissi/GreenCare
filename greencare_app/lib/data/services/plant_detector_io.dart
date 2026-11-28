@@ -4,21 +4,35 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
+import 'package:path_provider/path_provider.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
 
 import 'plant_detector.dart';
 import 'yolo_decoder.dart';
 
 const String _modelAssetPath = 'assets/models/plant_detector_int8.tflite';
+const String _modelFileName = 'plant_detector_int8.tflite';
 Interpreter? _cachedInterpreter;
 
+/// Copies the TFLite model from Flutter assets into the app's cache directory
+/// and returns the resulting [File].
+///
+/// We use the cache dir rather than [Directory.systemTemp] because Android's
+/// /tmp is NOT accessible to app processes. [getApplicationCacheDirectory]
+/// returns a path inside the app's private storage that is both readable and
+/// writable by the process and openable by TfLiteModelCreateFromFile.
 Future<File> _materializeModelFile() async {
+  final cacheDir = await getApplicationCacheDirectory();
+  final file = File('${cacheDir.path}/$_modelFileName');
+
+  // Load asset bytes first so we can compare sizes even before the file exists.
   final byteData = await rootBundle.load(_modelAssetPath);
   final bytes = byteData.buffer.asUint8List(
     byteData.offsetInBytes,
     byteData.lengthInBytes,
   );
-  final file = File('${Directory.systemTemp.path}/plant_detector_int8.tflite');
+
+  // Write (or overwrite) if the cached file is missing or size-mismatched.
   if (!await file.exists() || await file.length() != bytes.length) {
     await file.writeAsBytes(bytes, flush: true);
   }
@@ -27,17 +41,20 @@ Future<File> _materializeModelFile() async {
 
 Future<Interpreter> _getInterpreter() async {
   if (_cachedInterpreter != null) return _cachedInterpreter!;
-  // Use Interpreter.fromFile (TfLiteModelCreateFromFile) rather than
-  // Interpreter.fromAsset/fromBuffer because plant_detector_int8.tflite stores
-  // some weights using FlatBuffer offset+size references past the main table.
+
   final modelFile = await _materializeModelFile();
   final options = InterpreterOptions()..threads = 2;
-  try {
-    _cachedInterpreter = Interpreter.fromFile(modelFile, options: options);
-  } catch (_) {
-    options.delete();
-    _cachedInterpreter = Interpreter.fromFile(modelFile);
-  }
+
+  // fromFile → TfLiteModelCreateFromFile which memory-maps the file and
+  // correctly resolves offset-based FlatBuffer weight buffers that the
+  // in-memory TfLiteModelCreate path (fromAsset / fromBuffer) cannot handle.
+  final interpreter = Interpreter.fromFile(modelFile, options: options);
+
+  // Explicitly allocate tensors after fromFile to ensure weight buffers are
+  // resolved from the mapped file before the first inference call.
+  interpreter.allocateTensors();
+
+  _cachedInterpreter = interpreter;
   return _cachedInterpreter!;
 }
 
@@ -55,6 +72,7 @@ Future<PlantDetectionOutcome> platformDetect(Uint8List imageBytes) async {
   final origHeight = decoded.height;
   const size = YoloDecoder.inputSize;
 
+  // --- Letterbox resize to [size × size] with grey padding (114, 114, 114) ---
   final scale = math.min(size / origWidth, size / origHeight);
   final newW = math.max(1, (origWidth * scale).round());
   final newH = math.max(1, (origHeight * scale).round());
@@ -66,29 +84,35 @@ Future<PlantDetectionOutcome> platformDetect(Uint8List imageBytes) async {
   img.fill(canvas, color: img.ColorRgb8(114, 114, 114));
   img.compositeImage(canvas, resized, dstX: padX, dstY: padY);
 
-  // Build NCHW [1, 3, 320, 320] Float32 normalized [0..1] in a flat ByteBuffer
-  // to avoid tflite_flutter's slow recursive nested-List conversion on Android.
+  // --- Build NCHW Float32 input: shape [1, 3, 320, 320], values in [0, 1] ---
+  //
+  // We pass the raw ByteBuffer so tflite_flutter copies the bytes directly
+  // via TfLiteTensorCopyFromBuffer without any slow recursive List conversion.
   const planeSize = size * size;
-  final inputBuffer = Float32List(3 * planeSize);
+  final inputData = Float32List(3 * planeSize);
   for (var y = 0; y < size; y++) {
     final rowOffset = y * size;
     for (var x = 0; x < size; x++) {
       final pixel = canvas.getPixel(x, y);
       final idx = rowOffset + x;
-      inputBuffer[idx] = pixel.r / 255.0;
-      inputBuffer[planeSize + idx] = pixel.g / 255.0;
-      inputBuffer[planeSize * 2 + idx] = pixel.b / 255.0;
+      inputData[idx] = pixel.r / 255.0;
+      inputData[planeSize + idx] = pixel.g / 255.0;
+      inputData[planeSize * 2 + idx] = pixel.b / 255.0;
     }
   }
 
+  // --- Output buffer: shape [1, 33, 2100] = (4 bbox + 29 classes) × anchors ---
   final channels = 4 + YoloDecoder.plantDocClasses.length;
-  final outputBuffer = Float32List(channels * YoloDecoder.numAnchors);
+  final outputData = Float32List(channels * YoloDecoder.numAnchors);
 
   final interpreter = await _getInterpreter();
-  interpreter.run(inputBuffer.buffer, outputBuffer.buffer);
+
+  // Pass ByteBuffers; tflite_flutter tensor.dart converts via asUint8List()
+  // which is a zero-copy view on the same memory — safe and fast.
+  interpreter.run(inputData.buffer, outputData.buffer);
 
   final boxes = YoloDecoder.decode(
-    outputBuffer,
+    outputData,
     origWidth: origWidth,
     origHeight: origHeight,
   );
