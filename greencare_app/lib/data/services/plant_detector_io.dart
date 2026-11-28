@@ -1,27 +1,42 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:tflite_flutter/tflite_flutter.dart';
 
 import 'plant_detector.dart';
 import 'yolo_decoder.dart';
 
+const String _modelAssetPath = 'assets/models/plant_detector_int8.tflite';
 Interpreter? _cachedInterpreter;
+
+Future<File> _materializeModelFile() async {
+  final byteData = await rootBundle.load(_modelAssetPath);
+  final bytes = byteData.buffer.asUint8List(
+    byteData.offsetInBytes,
+    byteData.lengthInBytes,
+  );
+  final file = File('${Directory.systemTemp.path}/plant_detector_int8.tflite');
+  if (!await file.exists() || await file.length() != bytes.length) {
+    await file.writeAsBytes(bytes, flush: true);
+  }
+  return file;
+}
 
 Future<Interpreter> _getInterpreter() async {
   if (_cachedInterpreter != null) return _cachedInterpreter!;
+  // Use Interpreter.fromFile (TfLiteModelCreateFromFile) rather than
+  // Interpreter.fromAsset/fromBuffer because plant_detector_int8.tflite stores
+  // some weights using FlatBuffer offset+size references past the main table.
+  final modelFile = await _materializeModelFile();
   final options = InterpreterOptions()..threads = 2;
   try {
-    _cachedInterpreter = await Interpreter.fromAsset(
-      'assets/models/plant_detector_int8.tflite',
-      options: options,
-    );
+    _cachedInterpreter = Interpreter.fromFile(modelFile, options: options);
   } catch (_) {
     options.delete();
-    _cachedInterpreter = await Interpreter.fromAsset(
-      'assets/models/plant_detector_int8.tflite',
-    );
+    _cachedInterpreter = Interpreter.fromFile(modelFile);
   }
   return _cachedInterpreter!;
 }
