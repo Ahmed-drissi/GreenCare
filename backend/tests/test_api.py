@@ -348,3 +348,62 @@ def test_simulate_event_endpoint(client):
     assert reset_data["live_telemetry"]["zone_1"]["co_level"] == 15.0
     assert reset_data["actuators"]["zone_1"]["pump"]["state"] is False
     assert store.get_actuators("zone_1")["pump"]["is_emergency"] is False
+
+
+def test_settings_loads_dotenv_and_firebase_token_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from datetime import datetime, timezone
+    from unittest.mock import MagicMock
+
+    from app.core import security
+    from app.core.config import Settings, _BACKEND_DIR
+    from app.core.firebase import _strip_secret_fields
+
+    # 1. Settings config points to backend/.env (not env.json)
+    env_files = Settings.model_config.get("env_file")
+    assert isinstance(env_files, tuple)
+    assert _BACKEND_DIR / ".env" in env_files
+
+    cred_file = tmp_path / "sa.json"
+    cred_file.write_text("{}", encoding="utf-8")
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        f"DEMO_MODE=false\n"
+        f"FIREBASE_CREDENTIALS_PATH={cred_file}\n"
+        f"FIREBASE_DATABASE_URL=https://example-default-rtdb.firebaseio.com\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("DEMO_MODE", raising=False)
+    fb_settings = Settings(_env_file=env_file)
+    assert fb_settings.DEMO_MODE is False
+    assert fb_settings.firebase_enabled is True
+
+    # 2. Firebase ID token is verified via fb_auth.verify_id_token when firebase_enabled is True
+    mock_verify = MagicMock(
+        return_value={
+            "uid": "fb_admin_1",
+            "email": "admin@greencare.tn",
+            "name": "Admin",
+            "role": "admin",
+        }
+    )
+    monkeypatch.setattr(security.fb_auth, "verify_id_token", mock_verify)
+
+    fake_store = MagicMock()
+    fake_store.get_user.return_value = {
+        "uid": "fb_admin_1",
+        "email": "admin@greencare.tn",
+        "name": "Admin",
+        "role": "admin",
+        "status": "active",
+    }
+
+    authed = security.authenticate_token("eyJ.fake.jwt", store=fake_store, settings=fb_settings)
+    assert authed.uid == "fb_admin_1"
+    assert authed.role == "admin"
+    mock_verify.assert_called_once_with("eyJ.fake.jwt", clock_skew_seconds=10)
+
+    # 3. DatetimeWithNanoseconds / datetime created_at is normalized to int for sorting/UI
+    dt = datetime(2026, 11, 28, 12, 0, 0, tzinfo=timezone.utc)
+    cleaned = _strip_secret_fields({"uid": "u1", "created_at": dt, "password_hash": "secret"})
+    assert "password_hash" not in cleaned
+    assert cleaned["created_at"] == int(dt.timestamp())

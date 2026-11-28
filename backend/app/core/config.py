@@ -5,11 +5,14 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+_BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+
+
 class Settings(BaseSettings):
     """Runtime settings for the GreenCare backend."""
 
     model_config = SettingsConfigDict(
-        env_file="env.json",
+        env_file=(_BACKEND_DIR / ".env", ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )

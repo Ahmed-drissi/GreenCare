@@ -48,9 +48,20 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(expected, stored_hash)
 
 
+def _to_unix_timestamp(value: Any) -> int:
+    """Normalize int/float/Firestore Timestamp objects to Unix epoch seconds."""
+    if isinstance(value, (int, float)):
+        return int(value)
+    if hasattr(value, "timestamp"):
+        return int(value.timestamp())
+    return 0
+
+
 def _strip_secret_fields(user_doc: dict[str, Any]) -> dict[str, Any]:
     clean = dict(user_doc)
     clean.pop("password_hash", None)
+    if "created_at" in clean:
+        clean["created_at"] = _to_unix_timestamp(clean["created_at"])
     return clean
 
 

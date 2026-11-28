@@ -80,7 +80,7 @@ def authenticate_token(token: str, store: DataStore, settings: Settings) -> Auth
         if fb_auth is None:  # pragma: no cover
             raise HTTPException(status_code=500, detail="Firebase Auth module unavailable")
         try:
-            decoded = fb_auth.verify_id_token(token)
+            decoded = fb_auth.verify_id_token(token, clock_skew_seconds=10)
             logger.info("Firebase ID token verified successfully for UID: %s (%s)", decoded.get("uid"), decoded.get("email", "n/a"))
         except Exception as exc:
             logger.warning("Firebase ID token verification failed: %s", exc)

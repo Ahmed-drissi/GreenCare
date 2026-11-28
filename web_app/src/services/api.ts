@@ -27,18 +27,20 @@ export function setAuthToken(token: string | null) {
 }
 
 apiClient.interceptors.request.use(async (config) => {
-  let tokenToUse: string | null = activeAuthToken;
+  let tokenToUse: string | null = null;
 
-  if (!tokenToUse && isFirebaseConfigured && auth?.currentUser) {
-    try {
-      tokenToUse = await auth.currentUser.getIdToken();
-    } catch {
-      tokenToUse = null;
+  if (isFirebaseConfigured && auth) {
+    if (auth.currentUser) {
+      try {
+        tokenToUse = await auth.currentUser.getIdToken();
+      } catch {
+        tokenToUse = activeAuthToken;
+      }
+    } else {
+      tokenToUse = activeAuthToken;
     }
-  }
-
-  if (!tokenToUse) {
-    tokenToUse = localStorage.getItem(DEMO_TOKEN_STORAGE_KEY);
+  } else {
+    tokenToUse = activeAuthToken || localStorage.getItem(DEMO_TOKEN_STORAGE_KEY);
   }
 
   if (tokenToUse) {

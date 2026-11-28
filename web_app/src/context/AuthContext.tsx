@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from "firebase/auth";
+import axios from "axios";
+import { onIdTokenChanged, signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { auth, isFirebaseConfigured } from "@/firebase/config";
 import {
   DEMO_TOKEN_STORAGE_KEY,
@@ -34,7 +35,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     if (isFirebaseConfigured && auth) {
-      const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      const fbAuth = auth;
+      const unsubscribe = onIdTokenChanged(fbAuth, async (fbUser) => {
         if (!fbUser) {
           setUser(null);
           applyToken(null);
@@ -43,25 +45,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         try {
           const idTokenResult = await fbUser.getIdTokenResult();
-          const role = (idTokenResult.claims.role as "admin" | "user") || "admin";
           const idToken = idTokenResult.token;
+          applyToken(idToken);
 
-          if (role !== "admin") {
-            await signOut(auth);
-            setUser(null);
-            applyToken(null);
-          } else {
-            setUser({
-              uid: fbUser.uid,
-              email: fbUser.email || "",
-              name: fbUser.displayName || fbUser.email?.split("@")[0] || "Administrator",
-              role,
-              status: "active",
-            });
-            applyToken(idToken);
+          try {
+            const me = await fetchMeApi();
+            if (me.role !== "admin" || me.status === "suspended") {
+              await signOut(fbAuth);
+              setUser(null);
+              applyToken(null);
+            } else {
+              setUser(me);
+            }
+          } catch (err) {
+            if (axios.isAxiosError(err) && (err.response?.status === 401 || err.response?.status === 403)) {
+              await signOut(fbAuth).catch(() => {});
+              setUser(null);
+              applyToken(null);
+            } else {
+              const claimRole = idTokenResult.claims.role as "admin" | "user" | undefined;
+              if (claimRole && claimRole !== "admin") {
+                await signOut(fbAuth).catch(() => {});
+                setUser(null);
+                applyToken(null);
+              } else {
+                setUser({
+                  uid: fbUser.uid,
+                  email: fbUser.email || "",
+                  name: fbUser.displayName || fbUser.email?.split("@")[0] || "Administrator",
+                  role: claimRole || "admin",
+                  status: "active",
+                });
+              }
+            }
           }
         } catch {
-          await signOut(auth).catch(() => {});
+          await signOut(fbAuth).catch(() => {});
           setUser(null);
           applyToken(null);
         } finally {
@@ -102,27 +121,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = useCallback(
     async (email: string, password: string) => {
       if (isFirebaseConfigured && auth) {
-        // Authenticate directly with Firebase Auth
+        // Authenticate with Firebase Auth and verify the token against the backend
         const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
         const tokenResult = await cred.user.getIdTokenResult(true);
-        const role = (tokenResult.claims.role as "admin" | "user") || "admin";
-
-        if (role !== "admin") {
-          await signOut(auth);
-          applyToken(null);
-          throw new Error("Administrator privileges required to access the Web Console.");
-        }
-
         const idToken = tokenResult.token;
         applyToken(idToken);
-        setUser({
-          uid: cred.user.uid,
-          email: cred.user.email || email,
-          name: cred.user.displayName || email.split("@")[0] || "Administrator",
-          role,
-          status: "active",
-        });
-        return;
+
+        try {
+          const me = await fetchMeApi();
+          if (me.role !== "admin") {
+            await signOut(auth);
+            applyToken(null);
+            setUser(null);
+            throw new Error("Administrator privileges required to access the Web Console.");
+          }
+          if (me.status === "suspended") {
+            await signOut(auth);
+            applyToken(null);
+            setUser(null);
+            throw new Error("Account is suspended.");
+          }
+          setUser(me);
+          return;
+        } catch (err) {
+          await signOut(auth).catch(() => {});
+          applyToken(null);
+          setUser(null);
+          throw new Error(getApiErrorMessage(err));
+        }
       }
 
       try {
