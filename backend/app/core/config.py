@@ -32,13 +32,27 @@ class Settings(BaseSettings):
     LOCAL_STORE_PATH: str = "data/local_store.json"
 
     @property
+    def resolved_firebase_credentials_path(self) -> Path | None:
+        """Resolve the service account credentials path whether relative to CWD or backend directory."""
+        if not self.FIREBASE_CREDENTIALS_PATH:
+            return None
+        p = Path(self.FIREBASE_CREDENTIALS_PATH)
+        if p.is_file():
+            return p
+        backend_dir = Path(__file__).resolve().parent.parent.parent
+        alt_p = backend_dir / self.FIREBASE_CREDENTIALS_PATH
+        if alt_p.is_file():
+            return alt_p
+        return None
+
+    @property
     def firebase_enabled(self) -> bool:
         """Return True only when Firebase Admin credentials and RTDB URL are active."""
         if self.DEMO_MODE:
             return False
-        if not self.FIREBASE_CREDENTIALS_PATH or not self.FIREBASE_DATABASE_URL.strip():
+        if not self.FIREBASE_DATABASE_URL.strip():
             return False
-        return Path(self.FIREBASE_CREDENTIALS_PATH).is_file()
+        return self.resolved_firebase_credentials_path is not None
 
     @property
     def cors_origins_list(self) -> list[str]:

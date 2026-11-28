@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import time
 from typing import Any
 
@@ -16,6 +17,7 @@ from pydantic import BaseModel
 from app.core.config import Settings, get_settings
 from app.core.firebase import DataStore, fb_auth, get_datastore
 
+logger = logging.getLogger(__name__)
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
@@ -79,7 +81,9 @@ def authenticate_token(token: str, store: DataStore, settings: Settings) -> Auth
             raise HTTPException(status_code=500, detail="Firebase Auth module unavailable")
         try:
             decoded = fb_auth.verify_id_token(token)
+            logger.info("Firebase ID token verified successfully for UID: %s (%s)", decoded.get("uid"), decoded.get("email", "n/a"))
         except Exception as exc:
+            logger.warning("Firebase ID token verification failed: %s", exc)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=f"Invalid Firebase ID token: {exc}",
@@ -90,6 +94,7 @@ def authenticate_token(token: str, store: DataStore, settings: Settings) -> Auth
         role = (user_doc or {}).get("role") or decoded.get("role") or "user"
         user_status = (user_doc or {}).get("status", "active")
         if user_status == "suspended":
+            logger.warning("Access denied for suspended user UID: %s", uid)
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is suspended")
         return AuthenticatedUser(
             uid=uid,
@@ -101,6 +106,7 @@ def authenticate_token(token: str, store: DataStore, settings: Settings) -> Auth
 
     payload = verify_demo_token(token, settings=settings)
     if not payload:
+        logger.warning("Demo token verification failed")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired bearer token",
@@ -110,7 +116,10 @@ def authenticate_token(token: str, store: DataStore, settings: Settings) -> Auth
     if not user_doc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account no longer exists")
     if user_doc.get("status") == "suspended":
+        logger.warning("Access denied for suspended demo user UID: %s", payload["uid"])
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is suspended")
+    
+    logger.info("Demo token verified successfully for user: %s", user_doc["email"])
     return AuthenticatedUser(
         uid=user_doc["uid"],
         email=user_doc["email"],

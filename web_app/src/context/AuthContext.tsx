@@ -1,13 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from "firebase/auth";
-import { doc, getDoc } from "firebase/firestore";
-import { auth, firestore, isFirebaseConfigured } from "@/firebase/config";
+import { auth, isFirebaseConfigured } from "@/firebase/config";
 import {
   DEMO_TOKEN_STORAGE_KEY,
   DEMO_USER_STORAGE_KEY,
   demoLoginApi,
   fetchMeApi,
   getApiErrorMessage,
+  setAuthToken,
 } from "@/services/api";
 import type { GreenCareUser } from "@/types/greencare";
 
@@ -24,41 +24,46 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<GreenCareUser | null>(null);
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setTokenState] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
+  const applyToken = useCallback((newToken: string | null) => {
+    setTokenState(newToken);
+    setAuthToken(newToken);
+  }, []);
+
   useEffect(() => {
-    if (isFirebaseConfigured && auth && firestore) {
+    if (isFirebaseConfigured && auth) {
       const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
         if (!fbUser) {
           setUser(null);
-          setToken(null);
+          applyToken(null);
           setLoading(false);
           return;
         }
         try {
           const idTokenResult = await fbUser.getIdTokenResult();
-          const userSnap = await getDoc(doc(firestore!, "users", fbUser.uid));
-          const fsData = userSnap.exists() ? userSnap.data() : {};
-          const role = (fsData?.role || idTokenResult.claims.role || "user") as "admin" | "user";
-          const status = (fsData?.status || "active") as "active" | "suspended";
-          if (role !== "admin" || status === "suspended") {
-            await signOut(auth!);
+          const role = (idTokenResult.claims.role as "admin" | "user") || "admin";
+          const idToken = idTokenResult.token;
+
+          if (role !== "admin") {
+            await signOut(auth);
             setUser(null);
-            setToken(null);
+            applyToken(null);
           } else {
             setUser({
               uid: fbUser.uid,
               email: fbUser.email || "",
-              name: fsData?.name || fbUser.displayName || "Admin",
+              name: fbUser.displayName || fbUser.email?.split("@")[0] || "Administrator",
               role,
-              status,
+              status: "active",
             });
-            setToken(idTokenResult.token);
+            applyToken(idToken);
           }
         } catch {
+          await signOut(auth).catch(() => {});
           setUser(null);
-          setToken(null);
+          applyToken(null);
         } finally {
           setLoading(false);
         }
@@ -66,7 +71,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return () => unsubscribe();
     }
 
-    // Local Simulator session restoration
+    // Local Simulator session restoration (when Firebase is NOT configured)
     const savedToken = localStorage.getItem(DEMO_TOKEN_STORAGE_KEY);
     if (!savedToken) {
       setLoading(false);
@@ -79,61 +84,62 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           localStorage.removeItem(DEMO_TOKEN_STORAGE_KEY);
           localStorage.removeItem(DEMO_USER_STORAGE_KEY);
           setUser(null);
-          setToken(null);
+          applyToken(null);
         } else {
           setUser(me);
-          setToken(savedToken);
+          applyToken(savedToken);
         }
       })
       .catch(() => {
         localStorage.removeItem(DEMO_TOKEN_STORAGE_KEY);
         localStorage.removeItem(DEMO_USER_STORAGE_KEY);
         setUser(null);
-        setToken(null);
+        applyToken(null);
       })
       .finally(() => setLoading(false));
-  }, []);
+  }, [applyToken]);
 
-  const login = useCallback(async (email: string, password: string) => {
-    if (isFirebaseConfigured && auth && firestore) {
-      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-      const tokenRes = await cred.user.getIdTokenResult(true);
-      const snap = await getDoc(doc(firestore, "users", cred.user.uid));
-      const fsData = snap.exists() ? snap.data() : {};
-      const role = (fsData?.role || tokenRes.claims.role || "user") as "admin" | "user";
-      const status = (fsData?.status || "active") as "active" | "suspended";
-      if (status === "suspended") {
-        await signOut(auth);
-        throw new Error("Account is suspended. Contact a system administrator.");
-      }
-      if (role !== "admin") {
-        await signOut(auth);
-        throw new Error("Administrator privileges required to access the Web Console.");
-      }
-      setUser({
-        uid: cred.user.uid,
-        email: cred.user.email || email,
-        name: fsData?.name || cred.user.displayName || "Administrator",
-        role,
-        status,
-      });
-      setToken(tokenRes.token);
-      return;
-    }
+  const login = useCallback(
+    async (email: string, password: string) => {
+      if (isFirebaseConfigured && auth) {
+        // Authenticate directly with Firebase Auth
+        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        const tokenResult = await cred.user.getIdTokenResult(true);
+        const role = (tokenResult.claims.role as "admin" | "user") || "admin";
 
-    try {
-      const res = await demoLoginApi(email, password);
-      if (res.user.role !== "admin") {
-        throw new Error("Administrator privileges required to access the Web Console.");
+        if (role !== "admin") {
+          await signOut(auth);
+          applyToken(null);
+          throw new Error("Administrator privileges required to access the Web Console.");
+        }
+
+        const idToken = tokenResult.token;
+        applyToken(idToken);
+        setUser({
+          uid: cred.user.uid,
+          email: cred.user.email || email,
+          name: cred.user.displayName || email.split("@")[0] || "Administrator",
+          role,
+          status: "active",
+        });
+        return;
       }
-      localStorage.setItem(DEMO_TOKEN_STORAGE_KEY, res.access_token);
-      localStorage.setItem(DEMO_USER_STORAGE_KEY, JSON.stringify(res.user));
-      setUser(res.user);
-      setToken(res.access_token);
-    } catch (err) {
-      throw new Error(getApiErrorMessage(err));
-    }
-  }, []);
+
+      try {
+        const res = await demoLoginApi(email, password);
+        if (res.user.role !== "admin") {
+          throw new Error("Administrator privileges required to access the Web Console.");
+        }
+        localStorage.setItem(DEMO_TOKEN_STORAGE_KEY, res.access_token);
+        localStorage.setItem(DEMO_USER_STORAGE_KEY, JSON.stringify(res.user));
+        setUser(res.user);
+        applyToken(res.access_token);
+      } catch (err) {
+        throw new Error(getApiErrorMessage(err));
+      }
+    },
+    [applyToken]
+  );
 
   const logout = useCallback(async () => {
     if (isFirebaseConfigured && auth) {
@@ -142,8 +148,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem(DEMO_TOKEN_STORAGE_KEY);
     localStorage.removeItem(DEMO_USER_STORAGE_KEY);
     setUser(null);
-    setToken(null);
-  }, []);
+    applyToken(null);
+  }, [applyToken]);
 
   return (
     <AuthContext.Provider

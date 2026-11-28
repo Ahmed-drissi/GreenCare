@@ -373,7 +373,10 @@ class DataStore:
         if firebase_admin is None:  # pragma: no cover
             raise RuntimeError("firebase-admin package is not installed")
         if not firebase_admin._apps:
-            cred = fb_credentials.Certificate(self.settings.FIREBASE_CREDENTIALS_PATH)
+            cred_path = self.settings.resolved_firebase_credentials_path
+            if not cred_path:
+                raise RuntimeError(f"Firebase credentials file not found: {self.settings.FIREBASE_CREDENTIALS_PATH}")
+            cred = fb_credentials.Certificate(str(cred_path))
             firebase_admin.initialize_app(
                 cred,
                 {"databaseURL": self.settings.FIREBASE_DATABASE_URL},

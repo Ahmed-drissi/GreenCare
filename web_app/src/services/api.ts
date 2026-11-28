@@ -20,15 +20,31 @@ export const apiClient = axios.create({
   timeout: 15000,
 });
 
+let activeAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null) {
+  activeAuthToken = token;
+}
+
 apiClient.interceptors.request.use(async (config) => {
-  if (isFirebaseConfigured && auth?.currentUser) {
-    const token = await auth.currentUser.getIdToken();
-    config.headers.Authorization = `Bearer ${token}`;
-  } else {
-    const demoToken = localStorage.getItem(DEMO_TOKEN_STORAGE_KEY);
-    if (demoToken) {
-      config.headers.Authorization = `Bearer ${demoToken}`;
+  let tokenToUse: string | null = activeAuthToken;
+
+  if (!tokenToUse && isFirebaseConfigured && auth?.currentUser) {
+    try {
+      tokenToUse = await auth.currentUser.getIdToken();
+    } catch {
+      tokenToUse = null;
     }
+  }
+
+  if (!tokenToUse) {
+    tokenToUse = localStorage.getItem(DEMO_TOKEN_STORAGE_KEY);
+  }
+
+  if (tokenToUse) {
+    config.headers.Authorization = `Bearer ${tokenToUse}`;
+  } else {
+    delete config.headers.Authorization;
   }
   return config;
 });
