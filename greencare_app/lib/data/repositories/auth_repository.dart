@@ -4,6 +4,11 @@ class InvalidCredentialsException implements Exception {
   const InvalidCredentialsException();
 }
 
+class BackendUnreachableException implements Exception {
+  const BackendUnreachableException(this.message);
+  final String message;
+}
+
 class UserProfile {
   const UserProfile({
     required this.fullName,
@@ -51,8 +56,13 @@ class AuthRepository {
           role: session.role,
         );
         return _user!;
-      } on ApiException {
+      } on ApiException catch (e) {
+        if (e.statusCode == 0) {
+          throw BackendUnreachableException(e.message);
+        }
         throw const InvalidCredentialsException();
+      } catch (e) {
+        throw BackendUnreachableException(e.toString());
       }
     }
 

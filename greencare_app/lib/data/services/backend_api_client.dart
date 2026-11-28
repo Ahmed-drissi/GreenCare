@@ -112,6 +112,10 @@ class BackendApiClient {
             } else {
               rethrow;
             }
+          } catch (e) {
+            // Network/connection failure reaching the backend (e.g. uvicorn not bound to 0.0.0.0)
+            _token = null;
+            throw ApiException(0, 'Cannot reach backend at $baseUrl ($e)');
           }
         } else {
           final errData = jsonDecode(utf8.decode(fbResp.bodyBytes));

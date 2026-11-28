@@ -94,6 +94,7 @@ class _LoginViewState extends State<LoginView> {
                                   obscurePassword: _obscurePassword,
                                   busy: session.busy,
                                   authError: session.error,
+                                  authErrorDetail: session.errorDetail,
                                   onToggleObscure: () => setState(
                                     () => _obscurePassword = !_obscurePassword,
                                   ),
@@ -113,6 +114,7 @@ class _LoginViewState extends State<LoginView> {
                             obscurePassword: _obscurePassword,
                             busy: session.busy,
                             authError: session.error,
+                            authErrorDetail: session.errorDetail,
                             onToggleObscure: () => setState(
                               () => _obscurePassword = !_obscurePassword,
                             ),
@@ -368,6 +370,7 @@ class _LoginFormCard extends StatelessWidget {
     required this.obscurePassword,
     required this.busy,
     required this.authError,
+    this.authErrorDetail,
     required this.onToggleObscure,
     required this.onSubmit,
     required this.onChanged,
@@ -379,6 +382,7 @@ class _LoginFormCard extends StatelessWidget {
   final bool obscurePassword;
   final bool busy;
   final SignInError? authError;
+  final String? authErrorDetail;
   final VoidCallback onToggleObscure;
   final VoidCallback onSubmit;
   final VoidCallback onChanged;
@@ -487,7 +491,9 @@ class _LoginFormCard extends StatelessWidget {
                       const SizedBox(width: Gap.sm),
                       Expanded(
                         child: Text(
-                          l10n.errorInvalidCredentials,
+                          authError == SignInError.networkUnreachable
+                              ? (authErrorDetail ?? 'Cannot reach backend server.')
+                              : l10n.errorInvalidCredentials,
                           style: text.bodySmall!.copyWith(color: c.critical),
                         ),
                       ),
