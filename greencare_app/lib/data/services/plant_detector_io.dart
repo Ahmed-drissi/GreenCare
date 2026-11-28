@@ -11,8 +11,18 @@ Interpreter? _cachedInterpreter;
 
 Future<Interpreter> _getInterpreter() async {
   if (_cachedInterpreter != null) return _cachedInterpreter!;
-  _cachedInterpreter =
-      await Interpreter.fromAsset('assets/models/plant_detector_int8.tflite');
+  final options = InterpreterOptions()..threads = 2;
+  try {
+    _cachedInterpreter = await Interpreter.fromAsset(
+      'assets/models/plant_detector_int8.tflite',
+      options: options,
+    );
+  } catch (_) {
+    options.delete();
+    _cachedInterpreter = await Interpreter.fromAsset(
+      'assets/models/plant_detector_int8.tflite',
+    );
+  }
   return _cachedInterpreter!;
 }
 
@@ -21,10 +31,11 @@ Future<void> platformWarmup() async {
 }
 
 Future<PlantDetectionOutcome> platformDetect(Uint8List imageBytes) async {
-  final decoded = img.decodeImage(imageBytes);
-  if (decoded == null) {
+  final rawDecoded = img.decodeImage(imageBytes);
+  if (rawDecoded == null) {
     throw ArgumentError('Unable to decode selected image bytes.');
   }
+  final decoded = img.bakeOrientation(rawDecoded);
   final origWidth = decoded.width;
   final origHeight = decoded.height;
   const size = YoloDecoder.inputSize;
@@ -40,42 +51,29 @@ Future<PlantDetectionOutcome> platformDetect(Uint8List imageBytes) async {
   img.fill(canvas, color: img.ColorRgb8(114, 114, 114));
   img.compositeImage(canvas, resized, dstX: padX, dstY: padY);
 
-  // Build NCHW [1, 3, 320, 320] Float32 normalized [0..1]
-  final rPlane = List.generate(
-    size,
-    (y) => List<double>.generate(size, (x) => canvas.getPixel(x, y).r / 255.0),
-  );
-  final gPlane = List.generate(
-    size,
-    (y) => List<double>.generate(size, (x) => canvas.getPixel(x, y).g / 255.0),
-  );
-  final bPlane = List.generate(
-    size,
-    (y) => List<double>.generate(size, (x) => canvas.getPixel(x, y).b / 255.0),
-  );
-  final input = [
-    [rPlane, gPlane, bPlane],
-  ];
-
-  final channels = 4 + YoloDecoder.plantDocClasses.length;
-  final output = List.generate(
-    1,
-    (_) => List.generate(
-      channels,
-      (_) => List<double>.filled(YoloDecoder.numAnchors, 0.0),
-    ),
-  );
-
-  final interpreter = await _getInterpreter();
-  interpreter.run(input, output);
-
-  final flat = <double>[];
-  for (var c = 0; c < channels; c++) {
-    flat.addAll(output[0][c]);
+  // Build NCHW [1, 3, 320, 320] Float32 normalized [0..1] in a flat ByteBuffer
+  // to avoid tflite_flutter's slow recursive nested-List conversion on Android.
+  const planeSize = size * size;
+  final inputBuffer = Float32List(3 * planeSize);
+  for (var y = 0; y < size; y++) {
+    final rowOffset = y * size;
+    for (var x = 0; x < size; x++) {
+      final pixel = canvas.getPixel(x, y);
+      final idx = rowOffset + x;
+      inputBuffer[idx] = pixel.r / 255.0;
+      inputBuffer[planeSize + idx] = pixel.g / 255.0;
+      inputBuffer[planeSize * 2 + idx] = pixel.b / 255.0;
+    }
   }
 
+  final channels = 4 + YoloDecoder.plantDocClasses.length;
+  final outputBuffer = Float32List(channels * YoloDecoder.numAnchors);
+
+  final interpreter = await _getInterpreter();
+  interpreter.run(inputBuffer.buffer, outputBuffer.buffer);
+
   final boxes = YoloDecoder.decode(
-    flat,
+    outputBuffer,
     origWidth: origWidth,
     origHeight: origHeight,
   );
