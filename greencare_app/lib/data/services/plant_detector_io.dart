@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
-import 'package:tflite_flutter/tflite_flutter.dart';
+import 'package:flutter_litert/flutter_litert.dart';
 
 import 'plant_detector.dart';
 import 'yolo_decoder.dart';
@@ -33,29 +33,39 @@ Future<File> _materializeModelFile() async {
   );
 
   // Write (or overwrite) if the cached file is missing or size-mismatched.
-  if (!await file.exists() || await file.length() != bytes.length) {
-    await file.writeAsBytes(bytes, flush: true);
-  }
+  await file.writeAsBytes(bytes, flush: true);
   return file;
 }
+
 
 Future<Interpreter> _getInterpreter() async {
   if (_cachedInterpreter != null) return _cachedInterpreter!;
 
-  final modelFile = await _materializeModelFile();
-  final options = InterpreterOptions()..threads = 2;
+  final byteData = await rootBundle.load(_modelAssetPath);
 
-  // fromFile → TfLiteModelCreateFromFile which memory-maps the file and
-  // correctly resolves offset-based FlatBuffer weight buffers that the
-  // in-memory TfLiteModelCreate path (fromAsset / fromBuffer) cannot handle.
-  final interpreter = Interpreter.fromFile(modelFile, options: options);
+  final modelBytes = byteData.buffer.asUint8List(
+    byteData.offsetInBytes,
+    byteData.lengthInBytes,
+  );
 
-  // Explicitly allocate tensors after fromFile to ensure weight buffers are
-  // resolved from the mapped file before the first inference call.
+  print('Model bytes: ${modelBytes.length}');
+
+  final options = InterpreterOptions()
+    ..threads = 2;
+
+  final interpreter = Interpreter.fromBuffer(
+    modelBytes,
+    options: options,
+  );
+
   interpreter.allocateTensors();
 
+  print('Input: ${interpreter.getInputTensor(0).shape}');
+  print('Output: ${interpreter.getOutputTensor(0).shape}');
+
   _cachedInterpreter = interpreter;
-  return _cachedInterpreter!;
+
+  return interpreter;
 }
 
 Future<void> platformWarmup() async {
@@ -106,6 +116,17 @@ Future<PlantDetectionOutcome> platformDetect(Uint8List imageBytes) async {
   final outputData = Float32List(channels * YoloDecoder.numAnchors);
 
   final interpreter = await _getInterpreter();
+
+  final inputTensor = interpreter.getInputTensor(0);
+  final outputTensor = interpreter.getOutputTensor(0);
+
+  print('Expected input: ${inputTensor.shape}');
+  print('Actual input elements: ${inputData.length}');
+  print('Expected input type: ${inputTensor.type}');
+
+  print('Expected output: ${outputTensor.shape}');
+  print('Actual output elements: ${outputData.length}');
+  print('Expected output type: ${outputTensor.type}');
 
   // Pass ByteBuffers; tflite_flutter tensor.dart converts via asUint8List()
   // which is a zero-copy view on the same memory — safe and fast.
