@@ -1,3 +1,4 @@
+import com.android.build.api.dsl.CommonExtension
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import org.gradle.api.tasks.compile.JavaCompile
@@ -33,12 +34,10 @@ subprojects {
 
 subprojects {
     val configureAndroid: Project.() -> Unit = {
-        val android = extensions.findByName("android") as? com.android.build.gradle.BaseExtension
-        android?.apply {
-            compileOptions {
-                sourceCompatibility = JavaVersion.VERSION_17
-                targetCompatibility = JavaVersion.VERSION_17
-            }
+        val android = extensions.findByType(CommonExtension::class.java)
+        android?.compileOptions?.apply {
+            sourceCompatibility = JavaVersion.VERSION_17
+            targetCompatibility = JavaVersion.VERSION_17
         }
     }
 
