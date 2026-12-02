@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { onValue, ref, update } from "firebase/database";
+import { onValue, ref } from "firebase/database";
 import {
   AlertTriangle,
   Bot,
@@ -129,14 +129,8 @@ export const Supervision: React.FC = () => {
     setActionError(null);
     setUpdatingKey(`${selectedZone}:${actuator}`);
     try {
-      if (isFirebaseConfigured && rtdb) {
-        const payload: Record<string, unknown> = { state: nextState, ...extra };
-        if (actuator === "pump") {
-          payload.started_at = nextState ? Math.floor(Date.now() / 1000) : null;
-        }
-        await update(ref(rtdb, `actuators/${selectedZone}/${actuator}`), payload);
-      } else {
-        await updateActuatorApi(selectedZone, actuator, { state: nextState, ...extra });
+      await updateActuatorApi(selectedZone, actuator, { state: nextState, ...extra });
+      if (!isFirebaseConfigured || !rtdb) {
         await queryClient.invalidateQueries({ queryKey: ["live-telemetry"] });
       }
     } catch (err) {
@@ -214,7 +208,7 @@ export const Supervision: React.FC = () => {
             Live Telemetry & Control
           </h1>
           <p className="text-sm text-inkMuted">
-            Real-time greenhouse sensor stream and direct RTDB actuator command bus.
+            Live greenhouse sensor readings and actuator controls.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
