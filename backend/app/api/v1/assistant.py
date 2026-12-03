@@ -14,6 +14,7 @@ from app.core.firebase import DataStore, get_datastore
 from app.core.security import AuthenticatedUser, get_current_user
 from app.services.llm_agent import (
     chat_with_agronomist,
+    generate_conversation_suggestions,
     generate_treatment_plan,
     stream_chat_with_agronomist,
 )
@@ -34,6 +35,12 @@ class TreatmentPlanRequest(BaseModel):
     detections: list[dict[str, Any]] = Field(default_factory=list)
     language: str = "fr"
     zone_id: str | None = None
+
+
+class SuggestionsRequest(BaseModel):
+    conversation_id: str | None = None
+    language: str = "fr"
+    messages: list[dict[str, str]] = Field(default_factory=list)
 
 
 @router.post("/chat")
@@ -105,5 +112,21 @@ def assistant_treatment_plan(
         detections=body.detections,
         language=body.language,
         zone_id=body.zone_id,
+        store=store,
+    )
+
+
+@router.post("/suggestions")
+def assistant_suggestions(
+    body: SuggestionsRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+    store: DataStore = Depends(get_datastore),
+) -> dict[str, Any]:
+    """Generate dynamic suggestions for a new or existing conversation."""
+    return generate_conversation_suggestions(
+        user_id=user.uid,
+        conversation_id=body.conversation_id,
+        language=body.language,
+        messages=body.messages,
         store=store,
     )

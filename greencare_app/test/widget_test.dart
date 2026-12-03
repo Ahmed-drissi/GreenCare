@@ -195,9 +195,10 @@ void main() {
       // Open Assistant tab.
       await tester.tap(find.text('Assistant'));
       await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump(const Duration(milliseconds: 50));
 
-      // No hardcoded suggestion strip before any model reply.
-      expect(find.byKey(const Key('dynamic_suggestions_strip')), findsNothing);
+      // Fresh chat dynamically loads telemetry-grounded starter suggestions.
+      expect(find.byKey(const Key('dynamic_suggestions_strip')), findsOneWidget);
 
       await tester.enterText(
         find.byKey(const Key('chat_input_field')),
@@ -207,7 +208,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 40));
       await tester.pump(const Duration(milliseconds: 350));
 
-      // Dynamic suggestions appear after reply.
+      // Dynamic suggestions remain present after reply.
       expect(find.byKey(const Key('dynamic_suggestions_strip')), findsOneWidget);
 
       // Collapsible activity indicator shows completion summary and expands on tap.
@@ -414,6 +415,7 @@ void main() {
       expect(reloadedRepo.history.length, 1);
       expect(reloadedRepo.history.first.title, 'État des tomates ?');
       expect(reloadedRepo.history.first.messages.length, greaterThanOrEqualTo(2));
+      expect(reloadedRepo.history.first.suggestions, isNotEmpty);
 
       await tester.pumpWidget(const SizedBox());
       ghRepo.dispose();

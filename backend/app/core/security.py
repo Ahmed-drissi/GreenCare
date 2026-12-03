@@ -91,7 +91,14 @@ def authenticate_token(token: str, store: DataStore, settings: Settings) -> Auth
             ) from exc
         uid = decoded["uid"]
         user_doc = store.get_user(uid)
-        role = (user_doc or {}).get("role") or decoded.get("role") or "user"
+        if user_doc is None and decoded.get("email"):
+            user_doc = store.get_user_by_email(str(decoded["email"]))
+        default_role = (
+            "admin"
+            if str(decoded.get("email") or "").strip().lower() == settings.DEMO_ADMIN_EMAIL.strip().lower()
+            else "user"
+        )
+        role = (user_doc or {}).get("role") or decoded.get("role") or default_role
         user_status = (user_doc or {}).get("status", "active")
         if user_status == "suspended":
             logger.warning("Access denied for suspended user UID: %s", uid)

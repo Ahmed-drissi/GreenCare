@@ -179,23 +179,27 @@ class Conversation {
     required this.title,
     required this.startedAt,
     required this.messages,
+    this.suggestions = const [],
   });
 
   final String id;
   final String title;
   final DateTime startedAt;
   final List<ChatMessage> messages;
+  final List<String> suggestions;
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'title': title,
         'startedAt': startedAt.millisecondsSinceEpoch,
         'messages': messages.map((m) => m.toJson()).toList(),
+        if (suggestions.isNotEmpty) 'suggestions': suggestions,
       };
 
   factory Conversation.fromJson(Map<String, dynamic> json) {
     final startedMs = (json['startedAt'] as num?)?.toInt();
     final rawMessages = json['messages'] as List<dynamic>? ?? const [];
+    final rawSuggestions = json['suggestions'] as List<dynamic>? ?? const [];
     return Conversation(
       id: json['id']?.toString() ?? 'conv-0',
       title: json['title']?.toString() ?? '',
@@ -205,6 +209,10 @@ class Conversation {
       messages: rawMessages
           .whereType<Map<String, dynamic>>()
           .map(ChatMessage.fromJson)
+          .toList(),
+      suggestions: rawSuggestions
+          .map((e) => e.toString().trim())
+          .where((s) => s.isNotEmpty)
           .toList(),
     );
   }

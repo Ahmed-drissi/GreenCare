@@ -91,6 +91,27 @@ class AssistantViewModel extends ChangeNotifier {
               : "Hello $userName. I'm watching $ghName in real time. Ask me anything about your crops.",
         ),
       );
+    unawaited(_loadDynamicSuggestions(lang));
+  }
+
+  Future<void> _loadDynamicSuggestions(
+    String lang, {
+    String? conversationId,
+    List<ChatMessage> messages = const [],
+  }) async {
+    final targetConvId = _conversationId;
+    final loaded = await _chat.fetchSuggestions(
+      gh: _greenhouse.greenhouse,
+      lang: lang,
+      conversationId: conversationId,
+      messages: messages,
+    );
+    if (_disposed || _conversationId != targetConvId || loaded.isEmpty) return;
+    _suggestions = loaded;
+    if (_messages.any((m) => m.author == ChatAuthor.user)) {
+      _archiveCurrent(_messages.first.text);
+    }
+    _notify();
   }
 
   Future<void> sendQuestion(
@@ -359,6 +380,7 @@ class AssistantViewModel extends ChangeNotifier {
         title: title,
         startedAt: _startedAt,
         messages: List.of(_messages),
+        suggestions: List.of(_suggestions),
       ),
     );
   }
@@ -512,12 +534,12 @@ class AssistantViewModel extends ChangeNotifier {
     _notify();
   }
 
-  void openConversation(Conversation conv) {
+  void openConversation(Conversation conv, {String lang = 'fr'}) {
     _streamSub?.cancel();
     unawaited(_voice.stopListening());
     unawaited(_voice.stopSpeaking());
     _chat.setActiveBackendConversationId(conv.id);
-    _suggestions = const [];
+    _suggestions = List.of(conv.suggestions);
     _isThinking = false;
     _isListening = false;
     _liveTranscript = '';
@@ -529,6 +551,15 @@ class AssistantViewModel extends ChangeNotifier {
       ..clear()
       ..addAll(conv.messages);
     _notify();
+    if (_suggestions.isEmpty) {
+      unawaited(
+        _loadDynamicSuggestions(
+          lang,
+          conversationId: conv.id,
+          messages: conv.messages,
+        ),
+      );
+    }
   }
 
   void _notify() {

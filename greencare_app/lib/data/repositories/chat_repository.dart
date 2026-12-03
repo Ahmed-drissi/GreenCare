@@ -174,11 +174,17 @@ class ChatRepository {
             convTs < 100000000000 ? convTs * 1000 : convTs,
           )
         : msgs.first.sentAt;
+    final rawSuggestions = raw['suggestions'] as List<dynamic>? ?? const [];
+    final suggestions = rawSuggestions
+        .map((e) => e.toString().trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
     return Conversation(
       id: id,
       title: firstUserTitle ?? msgs.first.text,
       startedAt: startedAt,
       messages: msgs,
+      suggestions: suggestions,
     );
   }
 
@@ -191,7 +197,9 @@ class ChatRepository {
       if (existing == null ||
           next.messages.length > existing.messages.length ||
           (next.messages.length == existing.messages.length &&
-              next.startedAt.isAfter(existing.startedAt))) {
+              (next.startedAt.isAfter(existing.startedAt) ||
+                  (next.suggestions.isNotEmpty &&
+                      existing.suggestions.isEmpty)))) {
         byId[next.id] = next;
       }
     }
@@ -449,6 +457,41 @@ class ChatRepository {
           ? 'Niveau du réservoir (${gh.tank.percent}%) ?'
           : 'Check water tank (${gh.tank.percent}%)?',
     ];
+  }
+
+  Future<List<String>> fetchSuggestions({
+    Greenhouse? gh,
+    required String lang,
+    String? conversationId,
+    List<ChatMessage> messages = const [],
+  }) async {
+    final api = _api;
+    if (api != null && api.hasToken) {
+      try {
+        final serialized = messages
+            .where((m) => m.text.trim().isNotEmpty)
+            .map(
+              (m) => {
+                'role': m.author == ChatAuthor.user ? 'user' : 'assistant',
+                'text': m.text,
+              },
+            )
+            .toList();
+        final remote = await api.fetchSuggestions(
+          conversationId: conversationId,
+          language: lang,
+          messages: serialized,
+        );
+        if (remote.isNotEmpty) return remote;
+      } catch (_) {
+        // Fall back to telemetry-grounded suggestions when offline.
+      }
+    }
+
+    if (gh == null || gh.zones.isEmpty) return const [];
+    final driest = [...gh.zones]
+      ..sort((a, b) => a.soilMoisture.compareTo(b.soilMoisture));
+    return _buildOfflineSuggestions(gh, driest.first, lang);
   }
 
   Future<ChatMessage> ask(

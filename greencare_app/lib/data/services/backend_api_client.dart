@@ -347,4 +347,27 @@ class BackendApiClient {
     );
     return _decodeJson(res);
   }
+
+  Future<List<String>> fetchSuggestions({
+    String? conversationId,
+    String language = 'fr',
+    List<Map<String, String>> messages = const [],
+  }) async {
+    final res = await _client.post(
+      Uri.parse('$baseUrl/assistant/suggestions'),
+      headers: _headers(),
+      body: jsonEncode({
+        'conversation_id': ?conversationId,
+        'language': language,
+        'messages': messages,
+      }),
+    );
+    final decoded = await _decodeJson(res);
+    final raw = decoded['suggestions'];
+    if (raw is! List) return const [];
+    return raw
+        .map((e) => e.toString().trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+  }
 }

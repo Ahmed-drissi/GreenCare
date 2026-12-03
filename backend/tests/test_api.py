@@ -934,3 +934,108 @@ def test_local_llm_treatment_plan(client, monkeypatch: pytest.MonkeyPatch):
     assert body["provider"] == "lm_studio (google/gemma-4-e4b)"
     assert body["summary"] == "Mildiou précoce détecté sur tomate."
     assert len(body["steps"]) == 3
+
+
+def test_firebase_auth_admin_role_fallback_by_email(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from unittest.mock import MagicMock
+
+    from app.core import security
+    from app.core.config import Settings
+    from app.core.firebase import DataStore
+
+    cred_file = tmp_path / "sa.json"
+    cred_file.write_text("{}", encoding="utf-8")
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        f"DEMO_MODE=false\n"
+        f"FIREBASE_CREDENTIALS_PATH={cred_file}\n"
+        f"FIREBASE_DATABASE_URL=https://example-default-rtdb.firebaseio.com\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("DEMO_MODE", raising=False)
+    fb_settings = Settings(_env_file=env_file)
+    store = DataStore(
+        settings=Settings(_env_file=env_file, DEMO_MODE=True),
+        local_store_path=tmp_path / "fallback_users.json",
+    )
+
+    mock_verify = MagicMock(
+        return_value={
+            "uid": "real_firebase_uid_123",
+            "email": fb_settings.DEMO_ADMIN_EMAIL,
+            "name": "Admin Firebase",
+        }
+    )
+    monkeypatch.setattr(security.fb_auth, "verify_id_token", mock_verify)
+
+    authed = security.authenticate_token("eyJ.fb.jwt", store=store, settings=fb_settings)
+    assert authed.uid == "real_firebase_uid_123"
+    assert authed.role == "admin"
+
+
+def test_suggestions_endpoint_and_persistence(client, monkeypatch: pytest.MonkeyPatch):
+    import httpx
+    from app.services import llm_agent
+
+    tc, _ = client
+    monkeypatch.setenv("LLM_PROVIDER", "local")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "google/gemma-4-e4b")
+    get_settings.cache_clear()
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    def fake_post(url: str, json: dict, headers: dict, timeout: float):
+        req = httpx.Request("POST", url)
+        if json.get("max_tokens") == 120:
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": '["Arroser zone B ?", "Vérifier ventilation", "État du réservoir"]',
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            request=req,
+            json={"choices": [{"message": {"role": "assistant", "content": "Zone A est optimale."}}]},
+        )
+
+    monkeypatch.setattr(llm_agent.httpx, "post", fake_post)
+
+    # Starter suggestions for a brand-new chat
+    starter = tc.post(
+        "/api/v1/assistant/suggestions",
+        headers=headers,
+        json={"language": "fr"},
+    )
+    assert starter.status_code == 200
+    assert starter.json()["suggestions"] == [
+        "Arroser zone B ?",
+        "Vérifier ventilation",
+        "État du réservoir",
+    ]
+
+    # Chat persists suggestions into stored conversation
+    chat = tc.post(
+        "/api/v1/assistant/chat",
+        headers=headers,
+        json={"message": "État de zone A ?"},
+    )
+    assert chat.status_code == 200
+    convs = tc.get("/api/v1/assistant/conversations", headers=headers)
+    assert convs.status_code == 200
+    items = convs.json()["items"]
+    assert len(items) == 1
+    assert items[0]["suggestions"] == [
+        "Arroser zone B ?",
+        "Vérifier ventilation",
+        "État du réservoir",
+    ]

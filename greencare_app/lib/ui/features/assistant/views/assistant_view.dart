@@ -135,7 +135,11 @@ class _AssistantViewState extends State<AssistantView> {
                           return Pressable(
                             onTap: () {
                               Navigator.of(ctx).pop();
-                              vm.openConversation(conv);
+                              final lang = context
+                                  .read<SettingsViewModel>()
+                                  .locale
+                                  .languageCode;
+                              vm.openConversation(conv, lang: lang);
                             },
                             borderRadius: BorderRadius.circular(Radii.sm),
                             semanticLabel: conv.title,

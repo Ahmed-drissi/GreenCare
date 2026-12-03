@@ -599,6 +599,24 @@ class DataStore:
             u = self._state["firestore"]["users"].get(uid)
             return _strip_secret_fields(u) if u else None
 
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        norm = email.strip().lower()
+        if not norm:
+            return None
+        if self._firebase_ready:
+            docs = list(
+                self._fs_client.collection("users")
+                .where(filter=FieldFilter("email", "==", norm))
+                .limit(1)
+                .stream()
+            )
+            return _strip_secret_fields(docs[0].to_dict()) if docs else None
+        with self._lock:
+            for u in self._state["firestore"]["users"].values():
+                if str(u.get("email") or "").strip().lower() == norm:
+                    return _strip_secret_fields(u)
+            return None
+
     def authenticate_local_user(self, email: str, password: str) -> dict[str, Any] | None:
         """Verify email and password in local simulator mode."""
         with self._lock:
@@ -813,6 +831,7 @@ class DataStore:
         user_msg: str,
         assistant_msg: str,
         action_suggested: dict[str, Any] | None = None,
+        suggestions: list[str] | None = None,
     ) -> dict[str, Any]:
         now = int(time.time())
         new_msgs = [
@@ -830,6 +849,8 @@ class DataStore:
             existing = snap.to_dict() if snap.exists else {"id": conv_id, "user_id": user_id, "messages": []}
             existing["timestamp"] = now
             existing["messages"] = existing.get("messages", []) + new_msgs
+            if suggestions is not None:
+                existing["suggestions"] = list(suggestions)
             ref.set(existing)
             return existing
 
@@ -841,8 +862,34 @@ class DataStore:
             )
             conv["timestamp"] = now
             conv["messages"].extend(new_msgs)
+            if suggestions is not None:
+                conv["suggestions"] = list(suggestions)
             self._persist_local()
             return copy.deepcopy(conv)
+
+    def set_conversation_suggestions(
+        self,
+        conv_id: str,
+        user_id: str,
+        suggestions: list[str],
+    ) -> None:
+        if self._firebase_ready:
+            ref = self._fs_client.collection("chat_conversations").document(conv_id)
+            snap = ref.get()
+            if not snap.exists:
+                return
+            doc = snap.to_dict() or {}
+            if doc.get("user_id") != user_id:
+                return
+            doc["suggestions"] = list(suggestions)
+            ref.set(doc)
+            return
+        with self._lock:
+            conv = self._state["firestore"]["chat_conversations"].get(conv_id)
+            if not conv or conv.get("user_id") != user_id:
+                return
+            conv["suggestions"] = list(suggestions)
+            self._persist_local()
 
     def get_conversation(self, conv_id: str, user_id: str) -> dict[str, Any] | None:
         if self._firebase_ready:

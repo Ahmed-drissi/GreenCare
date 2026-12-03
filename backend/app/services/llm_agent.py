@@ -824,16 +824,18 @@ def _generate_follow_up_suggestions(
     ctx: dict[str, Any],
     cfg: Settings,
     mode: str,
+    *,
+    fr: bool | None = None,
 ) -> list[str]:
     """Ask the local LLM for 3 short follow-up suggestions, with contextual fallback."""
-    fr = _is_french(message)
+    is_fr = _is_french(message) if fr is None else fr
     base_url = cfg.LOCAL_LLM_BASE_URL.strip().rstrip("/")
     if mode in {"local", "auto"} and base_url and reply:
         url = f"{base_url}/chat/completions"
         headers = {"Content-Type": "application/json"}
         if cfg.LOCAL_LLM_API_KEY.strip():
             headers["Authorization"] = f"Bearer {cfg.LOCAL_LLM_API_KEY.strip()}"
-        lang_label = "French" if fr else "English"
+        lang_label = "French" if is_fr else "English"
         prompt = (
             f"Based on the conversation and greenhouse telemetry below, suggest 3 concise follow-up "
             f"questions or actions the grower might tap next in {lang_label} (max 8 words each). "
@@ -868,7 +870,7 @@ def _generate_follow_up_suggestions(
         except (httpx.HTTPError, ValueError) as exc:
             logger.debug("Follow-up suggestion generation failed: %s", exc)
 
-    return _build_contextual_suggestions(ctx, fr=fr)
+    return _build_contextual_suggestions(ctx, fr=is_fr)
 
 
 def chat_with_agronomist(
@@ -916,16 +918,17 @@ def chat_with_agronomist(
     if not reply:
         reply, tool_calls, action_suggested = _run_fallback_agronomist(message, resolved_zone_id, ctx, ds)
 
+    live_ctx = _build_context_snapshot(ds, zone_id)
+    suggestions = _generate_follow_up_suggestions(message, reply, live_ctx, cfg, mode)
+
     ds.append_chat_turn(
         conv_id=conv_id,
         user_id=user_id,
         user_msg=message,
         assistant_msg=reply,
         action_suggested=action_suggested,
+        suggestions=suggestions,
     )
-
-    live_ctx = _build_context_snapshot(ds, zone_id)
-    suggestions = _generate_follow_up_suggestions(message, reply, live_ctx, cfg, mode)
 
     return {
         "conversation_id": conv_id,
@@ -1387,16 +1390,17 @@ def stream_chat_with_agronomist(
         for word in re.findall(r"\S+\s*|\n+", reply):
             yield {"type": "token", "delta": word}
 
+    live_ctx = _build_context_snapshot(ds, zone_id)
+    suggestions = _generate_follow_up_suggestions(message, reply, live_ctx, cfg, mode)
+
     ds.append_chat_turn(
         conv_id=conv_id,
         user_id=user_id,
         user_msg=message,
         assistant_msg=reply,
         action_suggested=action_suggested,
+        suggestions=suggestions,
     )
-
-    live_ctx = _build_context_snapshot(ds, zone_id)
-    suggestions = _generate_follow_up_suggestions(message, reply, live_ctx, cfg, mode)
 
     yield {
         "type": "done",
@@ -1615,4 +1619,96 @@ def generate_treatment_plan(
         "provider": provider,
         "summary": summary,
         "steps": steps,
+    }
+
+
+def generate_conversation_suggestions(
+    user_id: str,
+    conversation_id: str | None = None,
+    language: str = "fr",
+    messages: list[dict[str, str]] | None = None,
+    store: DataStore | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Generate dynamic suggestions for an existing conversation or a fresh chat."""
+    ds = store or get_datastore()
+    cfg = settings or get_settings()
+    ctx = _build_context_snapshot(ds, None)
+    fr = language.lower().startswith("fr")
+    mode = cfg.LLM_PROVIDER.lower().strip()
+
+    stored_conv = ds.get_conversation(conversation_id, user_id) if conversation_id else None
+    raw_msgs: list[dict[str, Any]] = []
+    if stored_conv and isinstance(stored_conv.get("messages"), list):
+        raw_msgs = stored_conv["messages"]
+    elif messages:
+        raw_msgs = messages
+
+    last_user = ""
+    last_assistant = ""
+    for item in raw_msgs:
+        role = str(item.get("sender") or item.get("role") or "").strip().lower()
+        text = str(item.get("text") or item.get("content") or "").strip()
+        if not text:
+            continue
+        if role in {"user"}:
+            last_user = text
+        elif role in {"assistant"}:
+            last_assistant = text
+
+    if last_user and last_assistant:
+        suggestions = _generate_follow_up_suggestions(
+            last_user,
+            last_assistant,
+            ctx,
+            cfg,
+            mode,
+            fr=fr,
+        )
+    else:
+        suggestions = []
+        base_url = cfg.LOCAL_LLM_BASE_URL.strip().rstrip("/")
+        if mode in {"local", "auto"} and base_url:
+            url = f"{base_url}/chat/completions"
+            headers = {"Content-Type": "application/json"}
+            if cfg.LOCAL_LLM_API_KEY.strip():
+                headers["Authorization"] = f"Bearer {cfg.LOCAL_LLM_API_KEY.strip()}"
+            lang_label = "French" if fr else "English"
+            prompt = (
+                f"Based on the live greenhouse telemetry across all zones below, suggest 3 concise starter "
+                f"questions or actions the grower might tap next in {lang_label} (max 8 words each). "
+                f"Output ONLY a valid JSON array of 3 strings.\n"
+                f"CONTEXT:\n{json.dumps(ctx, ensure_ascii=False)}"
+            )
+            try:
+                resp = httpx.post(
+                    url,
+                    json={
+                        "model": cfg.LOCAL_LLM_MODEL,
+                        "messages": [
+                            {"role": "system", "content": prompt},
+                            {"role": "user", "content": "Generate 3 starter suggestions as a JSON array."},
+                        ],
+                        "temperature": 0.4,
+                        "max_tokens": 120,
+                    },
+                    headers=headers,
+                    timeout=min(15.0, cfg.LOCAL_LLM_TIMEOUT_SECONDS),
+                )
+                resp.raise_for_status()
+                choices = resp.json().get("choices") or []
+                if choices:
+                    raw = str((choices[0].get("message") or {}).get("content") or "")
+                    suggestions = _parse_suggestions_json(raw)
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.debug("Starter suggestion generation failed: %s", exc)
+        if not suggestions:
+            suggestions = _build_contextual_suggestions(ctx, fr=fr)
+
+    if conversation_id and stored_conv is not None:
+        ds.set_conversation_suggestions(conversation_id, user_id, suggestions)
+
+    return {
+        "conversation_id": conversation_id,
+        "suggestions": suggestions,
     }
