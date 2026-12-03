@@ -572,3 +572,151 @@ def test_local_llm_unreachable_falls_back_gracefully(client, monkeypatch: pytest
     body = resp.json()
     assert body["provider"] == "local_agronomist"
     assert body["reply"]
+
+
+def _parse_sse_events(raw_text: str) -> list[dict]:
+    import json
+
+    events: list[dict] = []
+    for line in raw_text.splitlines():
+        line = line.strip()
+        if line.startswith("data:"):
+            payload = line[5:].strip()
+            if payload and payload != "[DONE]":
+                events.append(json.loads(payload))
+    return events
+
+
+def test_local_llm_stream_tokens_and_thinking(client, monkeypatch: pytest.MonkeyPatch):
+    import json
+    from contextlib import contextmanager
+
+    import httpx
+    from app.services import llm_agent
+
+    tc, _ = client
+    monkeypatch.setenv("LLM_PROVIDER", "local")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "google/gemma-4-e4b")
+    get_settings.cache_clear()
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    chunks = [
+        {"choices": [{"delta": {"content": "<thi"}}]},
+        {"choices": [{"delta": {"content": "nk>Checking moisture</thi"}}]},
+        {"choices": [{"delta": {"content": "nk>Bonjour "}}]},
+        {"choices": [{"delta": {"content": "la serre."}}]},
+    ]
+
+    class _FakeStreamResp:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_lines(self):
+            for c in chunks:
+                yield f"data: {json.dumps(c)}"
+            yield "data: [DONE]"
+
+    @contextmanager
+    def fake_stream(method: str, url: str, json: dict, headers: dict, timeout: float):
+        yield _FakeStreamResp()
+
+    monkeypatch.setattr(llm_agent.httpx, "stream", fake_stream)
+
+    with tc.stream(
+        "POST",
+        "/api/v1/assistant/chat/stream",
+        headers=headers,
+        json={"message": "Bonjour", "zone_id": "zone_1"},
+    ) as resp:
+        assert resp.status_code == 200
+        raw = "".join(resp.iter_text())
+
+    events = _parse_sse_events(raw)
+    types = [e["type"] for e in events]
+    assert "status" in types
+    assert "thought" in types
+    assert "token" in types
+    assert types[-1] == "done"
+
+    thought_text = "".join(e["delta"] for e in events if e["type"] == "thought")
+    token_text = "".join(e["delta"] for e in events if e["type"] == "token")
+    assert thought_text == "Checking moisture"
+    assert token_text == "Bonjour la serre."
+    done_evt = events[-1]
+    assert done_evt["provider"] == "lm_studio (google/gemma-4-e4b)"
+    assert done_evt["reply"] == "Bonjour la serre."
+
+
+def test_local_llm_stream_tool_calling_triggers_pump(client, monkeypatch: pytest.MonkeyPatch):
+    import json
+    from contextlib import contextmanager
+
+    import httpx
+    from app.services import llm_agent
+
+    tc, store = client
+    monkeypatch.setenv("LLM_PROVIDER", "local")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "google/gemma-4-e4b")
+    get_settings.cache_clear()
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    call_idx = 0
+
+    class _FakeStreamResp:
+        def __init__(self, lines: list[str]) -> None:
+            self.status_code = 200
+            self._lines = lines
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_lines(self):
+            yield from self._lines
+
+    @contextmanager
+    def fake_stream(method: str, url: str, json: dict, headers: dict, timeout: float):
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx == 1:
+            lines = [
+                f"data: {json_mod.dumps({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'call_1', 'function': {'name': 'trigger_irrigation', 'arguments': '{\"zone_id\": \"zone_2\", '}}]}}]})}",
+                f"data: {json_mod.dumps({'choices': [{'delta': {'tool_calls': [{'index': 0, 'function': {'arguments': '\"duration_seconds\": 20}'}}]}}]})}",
+                "data: [DONE]",
+            ]
+        else:
+            lines = [
+                f"data: {json_mod.dumps({'choices': [{'delta': {'content': 'Pompe lancée '}}]})}",
+                f"data: {json_mod.dumps({'choices': [{'delta': {'content': '20s.'}}]})}",
+                "data: [DONE]",
+            ]
+        yield _FakeStreamResp(lines)
+
+    json_mod = json
+    monkeypatch.setattr(llm_agent.httpx, "stream", fake_stream)
+
+    with tc.stream(
+        "POST",
+        "/api/v1/assistant/chat/stream",
+        headers=headers,
+        json={"message": "Arrose zone 2 20s", "zone_id": "zone_2"},
+    ) as resp:
+        assert resp.status_code == 200
+        raw = "".join(resp.iter_text())
+
+    events = _parse_sse_events(raw)
+    assert call_idx == 2
+    tool_events = [e for e in events if e["type"] == "tool"]
+    assert [e["status"] for e in tool_events] == ["calling", "done"]
+    token_text = "".join(e["delta"] for e in events if e["type"] == "token")
+    assert token_text == "Pompe lancée 20s."
+    done_evt = events[-1]
+    assert done_evt["type"] == "done"
+    assert done_evt["action_suggested"]["type"] == "IRRIGATION_TRIGGERED"
+    assert store.get_actuators("zone_2")["pump"]["state"] is True
+    assert store.get_actuators("zone_2")["pump"]["auto_cutoff_sec"] == 20

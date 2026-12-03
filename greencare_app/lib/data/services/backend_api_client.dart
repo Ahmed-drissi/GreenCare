@@ -274,4 +274,45 @@ class BackendApiClient {
     );
     return _decodeJson(res);
   }
+
+  Stream<Map<String, dynamic>> streamChat({
+    required String message,
+    required String zoneId,
+    String? conversationId,
+  }) async* {
+    final body = <String, dynamic>{
+      'message': message,
+      'zone_id': zoneId,
+    };
+    if (conversationId != null) body['conversation_id'] = conversationId;
+
+    final request = http.Request(
+      'POST',
+      Uri.parse('$baseUrl/assistant/chat/stream'),
+    );
+    request.headers.addAll({
+      ..._headers(),
+      'Accept': 'text/event-stream',
+    });
+    request.body = jsonEncode(body);
+
+    final streamed = await _client.send(request);
+    if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+      final errBody = await streamed.stream.bytesToString();
+      throw ApiException(streamed.statusCode, errBody);
+    }
+
+    await for (final rawLine in streamed.stream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())) {
+      final line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      final payload = line.substring(5).trim();
+      if (payload.isEmpty || payload == '[DONE]') continue;
+      final decoded = jsonDecode(payload);
+      if (decoded is Map<String, dynamic>) {
+        yield decoded;
+      }
+    }
+  }
 }

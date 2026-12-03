@@ -38,6 +38,7 @@ class AssistantViewModel extends ChangeNotifier {
   String? _seededLang;
   Timer? _listenTimer;
   Timer? _speakTimer;
+  StreamSubscription<ChatStreamEvent>? _streamSub;
 
   void ensureSeeded(String lang, String userName) {
     if (_seeded && _seededLang == lang) return;
@@ -76,6 +77,7 @@ class AssistantViewModel extends ChangeNotifier {
     final trimmed = text.trim();
     if (trimmed.isEmpty || _isThinking) return;
 
+    final fr = lang == 'fr';
     final userMsg = ChatMessage(
       id: _chat.nextId(),
       author: ChatAuthor.user,
@@ -84,8 +86,6 @@ class AssistantViewModel extends ChangeNotifier {
       viaVoice: viaVoice,
     );
     _messages.add(userMsg);
-    _isThinking = true;
-    _notify();
 
     final gh = _greenhouse.greenhouse;
     if (gh == null) {
@@ -94,12 +94,217 @@ class AssistantViewModel extends ChangeNotifier {
       return;
     }
 
-    final reply = await _chat.ask(trimmed, gh, lang);
-    if (_disposed) return;
-    _messages.add(reply);
-    _isThinking = false;
-    _archiveCurrent(trimmed);
+    final initialLabel = fr
+        ? 'Lecture des capteurs de la serre...'
+        : 'Reading greenhouse telemetry...';
+    final assistantId = _chat.nextId();
+    _messages.add(
+      ChatMessage(
+        id: assistantId,
+        author: ChatAuthor.assistant,
+        text: '',
+        sentAt: DateTime.now(),
+        isStreaming: true,
+        activity: AssistantActivity(
+          phase: AssistantPhase.context,
+          currentLabel: initialLabel,
+          steps: [
+            AssistantStep(
+              phase: AssistantPhase.context,
+              label: initialLabel,
+            ),
+          ],
+        ),
+      ),
+    );
+    _isThinking = true;
     _notify();
+
+    await _streamSub?.cancel();
+    final completer = Completer<void>();
+
+    void finishStream({String? fallbackText, ProposedWatering? action}) {
+      final idx = _messages.indexWhere((m) => m.id == assistantId);
+      if (idx != -1) {
+        final current = _messages[idx];
+        final act = current.activity;
+        final doneSteps = (act?.steps ?? [])
+            .map((s) => s.completed ? s : s.copyWith(completed: true))
+            .toList();
+        final toolCount =
+            doneSteps.where((s) => s.phase == AssistantPhase.toolCall).length;
+        final doneLabel = toolCount > 0
+            ? (fr
+                ? 'Terminé · $toolCount ${toolCount == 1 ? 'outil' : 'outils'}'
+                : 'Done · $toolCount ${toolCount == 1 ? 'tool' : 'tools'}')
+            : (fr ? 'Réflexion terminée' : 'Finished thinking');
+        final finalText = current.text.isNotEmpty
+            ? current.text
+            : (fallbackText ?? current.text);
+        _messages[idx] = current.copyWith(
+          text: finalText,
+          action: action ?? current.action,
+          isStreaming: false,
+          activity: act?.copyWith(
+            phase: AssistantPhase.done,
+            currentLabel: doneLabel,
+            steps: doneSteps,
+            isStreaming: false,
+          ),
+        );
+      }
+      _isThinking = false;
+      _archiveCurrent(trimmed);
+      _notify();
+      if (!completer.isCompleted) completer.complete();
+    }
+
+    _streamSub = _chat.askStream(trimmed, gh, lang).listen(
+      (event) {
+        if (_disposed) return;
+        final idx = _messages.indexWhere((m) => m.id == assistantId);
+        if (idx == -1) return;
+        final current = _messages[idx];
+        final act = current.activity ??
+            AssistantActivity(
+              phase: AssistantPhase.thinking,
+              currentLabel: initialLabel,
+            );
+
+        switch (event) {
+          case ChatStatusEvent(:final phase, :final label, :final detail):
+            final updatedSteps = act.steps
+                .map((s) => s.phase != phase && !s.completed
+                    ? s.copyWith(completed: true)
+                    : s)
+                .toList();
+            final alreadyExists = updatedSteps.any(
+              (s) => s.phase == phase && s.label == label && !s.completed,
+            );
+            if (!alreadyExists && label.isNotEmpty) {
+              updatedSteps.add(
+                AssistantStep(phase: phase, label: label, detail: detail),
+              );
+            }
+            _messages[idx] = current.copyWith(
+              activity: act.copyWith(
+                phase: phase,
+                currentLabel: label.isNotEmpty ? label : act.currentLabel,
+                steps: updatedSteps,
+              ),
+            );
+            _notify();
+
+          case ChatThoughtEvent(:final delta):
+            final nextPhase = act.phase == AssistantPhase.responding
+                ? act.phase
+                : AssistantPhase.thinking;
+            final nextLabel = act.phase == AssistantPhase.context
+                ? (fr ? 'Réflexion en cours...' : 'Thinking...')
+                : act.currentLabel;
+            _messages[idx] = current.copyWith(
+              activity: act.copyWith(
+                phase: nextPhase,
+                currentLabel: nextLabel,
+                thoughtBuffer: act.thoughtBuffer + delta,
+              ),
+            );
+            _notify();
+
+          case ChatToolEvent(:final name, :final status, :final detail):
+            final toolLabel = fr
+                ? 'Outil : $name'
+                : 'Tool: $name';
+            final updatedSteps = List<AssistantStep>.from(act.steps);
+            if (status == 'calling') {
+              updatedSteps.add(
+                AssistantStep(
+                  phase: AssistantPhase.toolCall,
+                  label: toolLabel,
+                  detail: detail,
+                ),
+              );
+              _messages[idx] = current.copyWith(
+                activity: act.copyWith(
+                  phase: AssistantPhase.toolCall,
+                  currentLabel:
+                      fr ? 'Exécution de $name...' : 'Calling $name...',
+                  steps: updatedSteps,
+                ),
+              );
+            } else {
+              final stepIdx = updatedSteps.lastIndexWhere(
+                (s) => s.phase == AssistantPhase.toolCall && !s.completed,
+              );
+              if (stepIdx != -1) {
+                updatedSteps[stepIdx] = updatedSteps[stepIdx].copyWith(
+                  completed: true,
+                  detail: detail ?? updatedSteps[stepIdx].detail,
+                );
+              } else {
+                updatedSteps.add(
+                  AssistantStep(
+                    phase: AssistantPhase.toolCall,
+                    label: toolLabel,
+                    detail: detail,
+                    completed: true,
+                  ),
+                );
+              }
+              _messages[idx] = current.copyWith(
+                activity: act.copyWith(
+                  phase: AssistantPhase.toolCall,
+                  currentLabel:
+                      fr ? 'Outil terminé : $name' : 'Completed $name',
+                  steps: updatedSteps,
+                ),
+              );
+            }
+            _notify();
+
+          case ChatTokenEvent(:final delta):
+            final updatedSteps = act.steps
+                .map((s) => s.phase != AssistantPhase.responding && !s.completed
+                    ? s.copyWith(completed: true)
+                    : s)
+                .toList();
+            final respLabel =
+                fr ? 'Rédaction de la réponse...' : 'Writing response...';
+            if (!updatedSteps
+                .any((s) => s.phase == AssistantPhase.responding)) {
+              updatedSteps.add(
+                AssistantStep(
+                  phase: AssistantPhase.responding,
+                  label: respLabel,
+                ),
+              );
+            }
+            _messages[idx] = current.copyWith(
+              text: current.text + delta,
+              activity: act.copyWith(
+                phase: AssistantPhase.responding,
+                currentLabel: respLabel,
+                steps: updatedSteps,
+              ),
+            );
+            _notify();
+
+          case ChatDoneEvent(:final reply, :final action):
+            finishStream(fallbackText: reply, action: action);
+        }
+      },
+      onError: (_) {
+        if (!_disposed) finishStream();
+      },
+      onDone: () {
+        if (!_disposed && !completer.isCompleted) {
+          finishStream();
+        }
+      },
+      cancelOnError: true,
+    );
+
+    await completer.future;
   }
 
   void _archiveCurrent(String fallbackTitle) {
@@ -187,6 +392,8 @@ class AssistantViewModel extends ChangeNotifier {
   void startNewConversation(String lang, String userName) {
     _listenTimer?.cancel();
     _speakTimer?.cancel();
+    _streamSub?.cancel();
+    _isThinking = false;
     _isListening = false;
     _playingMessageId = null;
     if (_messages.any((m) => m.author == ChatAuthor.user)) {
@@ -199,6 +406,8 @@ class AssistantViewModel extends ChangeNotifier {
   void openConversation(Conversation conv) {
     _listenTimer?.cancel();
     _speakTimer?.cancel();
+    _streamSub?.cancel();
+    _isThinking = false;
     _isListening = false;
     _playingMessageId = null;
     _conversationId = conv.id;
@@ -218,6 +427,7 @@ class AssistantViewModel extends ChangeNotifier {
     _disposed = true;
     _listenTimer?.cancel();
     _speakTimer?.cancel();
+    _streamSub?.cancel();
     super.dispose();
   }
 }

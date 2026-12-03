@@ -142,6 +142,14 @@ void main() {
       await tester.pump(const Duration(milliseconds: 40));
       await tester.pump(const Duration(milliseconds: 350));
 
+      // Collapsible activity indicator shows completion summary and expands on tap.
+      expect(find.byKey(const Key('assistant_activity_toggle')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('assistant_activity_toggle')));
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.text('Lecture des capteurs de la serre...'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('assistant_activity_toggle')));
+      await tester.pump(const Duration(milliseconds: 220));
+
       // Proposed watering action card appears and executes on confirm.
       expect(find.byKey(const Key('confirm_action_button')), findsOneWidget);
       await tester.ensureVisible(find.byKey(const Key('confirm_action_button')));

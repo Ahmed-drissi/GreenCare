@@ -7,6 +7,7 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -707,6 +708,473 @@ def chat_with_agronomist(
     )
 
     return {
+        "conversation_id": conv_id,
+        "zone_id": zone_id,
+        "provider": provider,
+        "reply": reply,
+        "tool_calls": tool_calls,
+        "action_suggested": action_suggested,
+        "live_context": _build_context_snapshot(ds, zone_id),
+    }
+
+
+class _ThinkTagStreamParser:
+    """Incremental parser separating <think>...</think> reasoning from visible tokens."""
+
+    _OPEN_TAG = "<think>"
+    _CLOSE_TAG = "</think>"
+
+    def __init__(self) -> None:
+        self._in_think = False
+        self._buf = ""
+
+    def feed(self, chunk: str) -> list[tuple[str, str]]:
+        if not chunk:
+            return []
+        self._buf += chunk
+        out: list[tuple[str, str]] = []
+        while self._buf:
+            tag = self._CLOSE_TAG if self._in_think else self._OPEN_TAG
+            kind = "thought" if self._in_think else "token"
+            lower_buf = self._buf.lower()
+            idx = lower_buf.find(tag)
+            if idx != -1:
+                if idx > 0:
+                    out.append((kind, self._buf[:idx]))
+                self._buf = self._buf[idx + len(tag) :]
+                self._in_think = not self._in_think
+                continue
+
+            # Keep a potential partial tag prefix buffered until the next chunk.
+            hold = 0
+            max_check = min(len(tag) - 1, len(self._buf))
+            for k in range(max_check, 0, -1):
+                if lower_buf.endswith(tag[:k]):
+                    hold = k
+                    break
+            emit_len = len(self._buf) - hold
+            if emit_len > 0:
+                out.append((kind, self._buf[:emit_len]))
+                self._buf = self._buf[emit_len:]
+            break
+        return out
+
+    def flush(self) -> list[tuple[str, str]]:
+        if not self._buf:
+            return []
+        kind = "thought" if self._in_think else "token"
+        rem = self._buf
+        self._buf = ""
+        return [(kind, rem)]
+
+
+def _format_tool_detail(name: str, args: dict[str, Any]) -> str:
+    z = args.get("zone_id")
+    if name == "trigger_irrigation":
+        sec = args.get("duration_seconds", 30)
+        return f"{z or 'zone'} · {sec}s"
+    if name == "set_actuator_state":
+        act = args.get("actuator", "actuator")
+        st = "ON" if _coerce_bool(args.get("state"), False) else "OFF"
+        return f"{act} → {st}" + (f" ({z})" if z else "")
+    return name
+
+
+def _iter_sse_json_lines(resp: httpx.Response) -> Iterator[dict[str, Any]]:
+    for raw_line in resp.iter_lines():
+        line = raw_line.strip()
+        if not line or not line.startswith("data:"):
+            continue
+        payload_str = line[5:].strip()
+        if not payload_str or payload_str == "[DONE]":
+            break
+        try:
+            parsed = json.loads(payload_str)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            yield parsed
+
+
+def _stream_local_completion(
+    url: str,
+    headers: dict[str, str],
+    messages: list[dict[str, Any]],
+    cfg: Settings,
+    *,
+    include_tools: bool,
+) -> Iterator[dict[str, Any]]:
+    payload: dict[str, Any] = {
+        "model": cfg.LOCAL_LLM_MODEL,
+        "messages": messages,
+        "temperature": 0.3,
+        "stream": True,
+    }
+    if include_tools:
+        payload["tools"] = _openai_tool_schemas()
+        payload["tool_choice"] = "auto"
+
+    with httpx.stream("POST", url, json=payload, headers=headers, timeout=cfg.LOCAL_LLM_TIMEOUT_SECONDS) as resp:
+        if include_tools and resp.status_code == 400:
+            # Retry without tool schemas if the GGUF template rejects them.
+            plain_payload = {
+                "model": cfg.LOCAL_LLM_MODEL,
+                "messages": messages,
+                "temperature": 0.3,
+                "stream": True,
+            }
+            with httpx.stream("POST", url, json=plain_payload, headers=headers, timeout=cfg.LOCAL_LLM_TIMEOUT_SECONDS) as retry_resp:
+                retry_resp.raise_for_status()
+                yield from _iter_sse_json_lines(retry_resp)
+            return
+        resp.raise_for_status()
+        yield from _iter_sse_json_lines(resp)
+
+
+def _stream_local_agronomist(
+    message: str,
+    zone_id: str,
+    ctx: dict[str, Any],
+    history: list[dict[str, str]],
+    ds: DataStore,
+    cfg: Settings,
+) -> Iterator[dict[str, Any]]:
+    """Stream events from a local LM Studio OpenAI-compatible server."""
+    base_url = cfg.LOCAL_LLM_BASE_URL.strip().rstrip("/")
+    if not base_url:
+        return
+
+    fr = _is_french(message)
+    url = f"{base_url}/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if cfg.LOCAL_LLM_API_KEY.strip():
+        headers["Authorization"] = f"Bearer {cfg.LOCAL_LLM_API_KEY.strip()}"
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": _build_system_instruction(ctx)},
+        *history,
+        {"role": "user", "content": message},
+    ]
+
+    yield {
+        "type": "status",
+        "phase": "thinking",
+        "label": "Réflexion en cours..." if fr else "Thinking...",
+    }
+
+    parser = _ThinkTagStreamParser()
+    visible_parts: list[str] = []
+    responding_emitted = False
+    tool_acc: dict[int, dict[str, Any]] = {}
+
+    try:
+        for chunk in _stream_local_completion(url, headers, messages, cfg, include_tools=True):
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+
+            reasoning = delta.get("reasoning_content")
+            if isinstance(reasoning, str) and reasoning:
+                yield {"type": "thought", "delta": reasoning}
+
+            content = delta.get("content")
+            if isinstance(content, str) and content:
+                for kind, text_part in parser.feed(content):
+                    if not text_part:
+                        continue
+                    if kind == "thought":
+                        yield {"type": "thought", "delta": text_part}
+                    else:
+                        if not responding_emitted:
+                            responding_emitted = True
+                            yield {
+                                "type": "status",
+                                "phase": "responding",
+                                "label": "Rédaction de la réponse..." if fr else "Writing response...",
+                            }
+                        visible_parts.append(text_part)
+                        yield {"type": "token", "delta": text_part}
+
+            for tc_delta in delta.get("tool_calls") or []:
+                idx = int(tc_delta.get("index", 0))
+                entry = tool_acc.setdefault(
+                    idx,
+                    {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                )
+                if tc_delta.get("id"):
+                    entry["id"] = str(tc_delta["id"])
+                fn_delta = tc_delta.get("function") or {}
+                if fn_delta.get("name"):
+                    entry["function"]["name"] += str(fn_delta["name"])
+                if fn_delta.get("arguments"):
+                    entry["function"]["arguments"] += str(fn_delta["arguments"])
+
+        for kind, text_part in parser.flush():
+            if not text_part:
+                continue
+            if kind == "thought":
+                yield {"type": "thought", "delta": text_part}
+            else:
+                if not responding_emitted:
+                    responding_emitted = True
+                    yield {
+                        "type": "status",
+                        "phase": "responding",
+                        "label": "Rédaction de la réponse..." if fr else "Writing response...",
+                    }
+                visible_parts.append(text_part)
+                yield {"type": "token", "delta": text_part}
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Local LLM stream failed: %s", exc)
+        return
+
+    provider = f"lm_studio ({cfg.LOCAL_LLM_MODEL})"
+    merged_calls = [tool_acc[idx] for idx in sorted(tool_acc)]
+    if merged_calls:
+        tool_results: list[dict[str, Any]] = []
+        executed_raw_calls: list[dict[str, Any]] = []
+        action_suggested: dict[str, Any] | None = None
+
+        for idx, tc in enumerate(merged_calls):
+            fn = tc.get("function") or {}
+            fn_name = str(fn.get("name") or "")
+            raw_args = fn.get("arguments")
+            if isinstance(raw_args, dict):
+                args = raw_args
+            elif isinstance(raw_args, str) and raw_args.strip():
+                try:
+                    parsed = json.loads(raw_args)
+                    args = parsed if isinstance(parsed, dict) else {}
+                except ValueError:
+                    logger.warning("Skipping malformed streamed tool call arguments for %s", fn_name)
+                    continue
+            else:
+                args = {}
+
+            detail = _format_tool_detail(fn_name, args)
+            yield {
+                "type": "status",
+                "phase": "tool_call",
+                "label": (f"Exécution de {fn_name}..." if fr else f"Calling {fn_name}..."),
+                "detail": detail,
+            }
+            yield {"type": "tool", "name": fn_name, "status": "calling", "detail": detail}
+
+            res, action = _execute_tool_call(ds, zone_id, fn_name, args)
+            tool_results.append(res)
+            if not tc.get("id"):
+                tc["id"] = f"call_{idx}"
+            executed_raw_calls.append(tc)
+            if action is not None:
+                action_suggested = action
+
+            yield {
+                "type": "tool",
+                "name": fn_name,
+                "status": "done" if res.get("executed") else "error",
+                "detail": detail if res.get("executed") else str(res.get("error") or detail),
+                "result": res,
+            }
+
+        if executed_raw_calls:
+            followup_messages: list[dict[str, Any]] = [
+                *messages,
+                {
+                    "role": "assistant",
+                    "content": "".join(visible_parts),
+                    "tool_calls": executed_raw_calls,
+                },
+            ]
+            for tc, res in zip(executed_raw_calls, tool_results):
+                followup_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": str(tc["id"]),
+                        "content": json.dumps(res, ensure_ascii=False),
+                    }
+                )
+            followup_messages.append(
+                {
+                    "role": "user",
+                    "content": "Summarize the executed tool results concisely for the user.",
+                }
+            )
+
+            followup_parts: list[str] = []
+            followup_parser = _ThinkTagStreamParser()
+            followup_responding = False
+            try:
+                for chunk in _stream_local_completion(url, headers, followup_messages, cfg, include_tools=False):
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    content = delta.get("content")
+                    if isinstance(content, str) and content:
+                        for kind, text_part in followup_parser.feed(content):
+                            if not text_part:
+                                continue
+                            if kind == "thought":
+                                yield {"type": "thought", "delta": text_part}
+                            else:
+                                if not followup_responding:
+                                    followup_responding = True
+                                    yield {
+                                        "type": "status",
+                                        "phase": "responding",
+                                        "label": "Rédaction de la réponse..." if fr else "Writing response...",
+                                    }
+                                followup_parts.append(text_part)
+                                yield {"type": "token", "delta": text_part}
+                for kind, text_part in followup_parser.flush():
+                    if not text_part:
+                        continue
+                    if kind == "thought":
+                        yield {"type": "thought", "delta": text_part}
+                    else:
+                        if not followup_responding:
+                            followup_responding = True
+                            yield {
+                                "type": "status",
+                                "phase": "responding",
+                                "label": "Rédaction de la réponse..." if fr else "Writing response...",
+                            }
+                        followup_parts.append(text_part)
+                        yield {"type": "token", "delta": text_part}
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning("Local LLM tool follow-up stream failed: %s", exc)
+
+            final_reply = "".join(followup_parts).strip()
+            if not final_reply:
+                final_reply = _summarize_tool_results(tool_results, fr=fr)
+                if final_reply:
+                    yield {
+                        "type": "status",
+                        "phase": "responding",
+                        "label": "Rédaction de la réponse..." if fr else "Writing response...",
+                    }
+                    yield {"type": "token", "delta": final_reply}
+
+            yield {
+                "type": "_internal_result",
+                "reply": final_reply,
+                "tool_calls": tool_results,
+                "action_suggested": action_suggested,
+                "provider": provider,
+            }
+            return
+
+    final_reply = "".join(visible_parts).strip()
+    if final_reply:
+        yield {
+            "type": "_internal_result",
+            "reply": final_reply,
+            "tool_calls": [],
+            "action_suggested": None,
+            "provider": provider,
+        }
+
+
+def stream_chat_with_agronomist(
+    message: str,
+    user_id: str,
+    zone_id: str = "zone_1",
+    conversation_id: str | None = None,
+    store: DataStore | None = None,
+    settings: Settings | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Stream status, thinking, tool call, and token events for a user chat turn."""
+    ds = store or get_datastore()
+    cfg = settings or get_settings()
+    conv_id = conversation_id or f"conv_{uuid.uuid4().hex[:10]}"
+    fr = _is_french(message)
+
+    yield {
+        "type": "status",
+        "phase": "context",
+        "label": "Lecture des capteurs de la serre..." if fr else "Reading greenhouse telemetry...",
+    }
+    ctx = _build_context_snapshot(ds, zone_id)
+    history = _get_recent_history_messages(ds, conversation_id, user_id, cfg.LOCAL_LLM_HISTORY_TURNS)
+
+    reply = ""
+    tool_calls: list[dict[str, Any]] = []
+    action_suggested: dict[str, Any] | None = None
+    provider = "local_agronomist"
+
+    mode = cfg.LLM_PROVIDER.lower().strip()
+    if mode in {"local", "auto"} and cfg.LOCAL_LLM_BASE_URL.strip():
+        for evt in _stream_local_agronomist(message, zone_id, ctx, history, ds, cfg):
+            if evt.get("type") == "_internal_result":
+                reply = str(evt.get("reply") or "")
+                tool_calls = list(evt.get("tool_calls") or [])
+                action_suggested = evt.get("action_suggested")
+                provider = str(evt.get("provider") or provider)
+            else:
+                yield evt
+
+    if not reply and mode in {"gemini", "auto"} and cfg.GEMINI_API_KEY.strip():
+        yield {
+            "type": "status",
+            "phase": "thinking",
+            "label": "Réflexion en cours..." if fr else "Thinking...",
+        }
+        reply, tool_calls, action_suggested, p = _run_gemini_agronomist(message, zone_id, ctx, ds, cfg)
+        if p:
+            provider = p
+        if reply:
+            for tc in tool_calls:
+                t_name = str(tc.get("tool") or "tool")
+                yield {
+                    "type": "tool",
+                    "name": t_name,
+                    "status": "done" if tc.get("executed") else "error",
+                    "detail": str(tc.get("zone_id") or ""),
+                    "result": tc,
+                }
+            yield {
+                "type": "status",
+                "phase": "responding",
+                "label": "Rédaction de la réponse..." if fr else "Writing response...",
+            }
+            for word in re.findall(r"\S+\s*|\n+", reply):
+                yield {"type": "token", "delta": word}
+
+    if not reply:
+        yield {
+            "type": "status",
+            "phase": "thinking",
+            "label": "Analyse agronomique..." if fr else "Analyzing telemetry...",
+        }
+        reply, tool_calls, action_suggested = _run_fallback_agronomist(message, zone_id, ctx, ds)
+        for tc in tool_calls:
+            t_name = str(tc.get("tool") or "tool")
+            yield {
+                "type": "tool",
+                "name": t_name,
+                "status": "done" if tc.get("executed") else "error",
+                "detail": str(tc.get("zone_id") or ""),
+                "result": tc,
+            }
+        yield {
+            "type": "status",
+            "phase": "responding",
+            "label": "Rédaction de la réponse..." if fr else "Writing response...",
+        }
+        for word in re.findall(r"\S+\s*|\n+", reply):
+            yield {"type": "token", "delta": word}
+
+    ds.append_chat_turn(
+        conv_id=conv_id,
+        user_id=user_id,
+        user_msg=message,
+        assistant_msg=reply,
+        action_suggested=action_suggested,
+    )
+
+    yield {
+        "type": "done",
         "conversation_id": conv_id,
         "zone_id": zone_id,
         "provider": provider,

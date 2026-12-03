@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
 from typing import Any
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.core.firebase import DataStore, get_datastore
 from app.core.security import AuthenticatedUser, get_current_user
-from app.services.llm_agent import chat_with_agronomist
+from app.services.llm_agent import chat_with_agronomist, stream_chat_with_agronomist
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 
@@ -33,6 +36,35 @@ def assistant_chat(
         zone_id=body.zone_id,
         conversation_id=body.conversation_id,
         store=store,
+    )
+
+
+@router.post("/chat/stream")
+def assistant_chat_stream(
+    body: ChatRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+    store: DataStore = Depends(get_datastore),
+) -> StreamingResponse:
+    """Stream status, thinking, tool calls, and tokens as Server-Sent Events."""
+
+    def event_generator() -> Iterator[str]:
+        for evt in stream_chat_with_agronomist(
+            message=body.message,
+            user_id=user.uid,
+            zone_id=body.zone_id,
+            conversation_id=body.conversation_id,
+            store=store,
+        ):
+            yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

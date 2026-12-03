@@ -4,6 +4,40 @@ import '../../domain/models/chat.dart';
 import '../../domain/models/greenhouse.dart';
 import '../services/backend_api_client.dart';
 
+sealed class ChatStreamEvent {
+  const ChatStreamEvent();
+}
+
+class ChatStatusEvent extends ChatStreamEvent {
+  const ChatStatusEvent(this.phase, this.label, {this.detail});
+  final AssistantPhase phase;
+  final String label;
+  final String? detail;
+}
+
+class ChatThoughtEvent extends ChatStreamEvent {
+  const ChatThoughtEvent(this.delta);
+  final String delta;
+}
+
+class ChatToolEvent extends ChatStreamEvent {
+  const ChatToolEvent(this.name, this.status, {this.detail});
+  final String name;
+  final String status;
+  final String? detail;
+}
+
+class ChatTokenEvent extends ChatStreamEvent {
+  const ChatTokenEvent(this.delta);
+  final String delta;
+}
+
+class ChatDoneEvent extends ChatStreamEvent {
+  const ChatDoneEvent({this.reply, this.action});
+  final String? reply;
+  final ProposedWatering? action;
+}
+
 /// Agronomist LLM repository (US #29/#30/#32). Calls FastAPI `/assistant/chat`
 /// when [apiClient] is authenticated, or falls back to local contextual replies
 /// in offline/test mode.
@@ -83,54 +117,42 @@ class ChatRepository {
     _history.insert(0, conversation);
   }
 
-  Future<ChatMessage> ask(
+  ProposedWatering? _parseSuggestedAction(
+    dynamic suggested,
+    Greenhouse gh,
+    Zone fallbackZone,
+  ) {
+    if (suggested is! Map<String, dynamic>) return null;
+    final type = suggested['type']?.toString() ?? '';
+    if (type != 'IRRIGATION_TRIGGERED') return null;
+    final zId = suggested['zone_id']?.toString() ?? fallbackZone.id;
+    final z = gh.zoneById(zId) ?? fallbackZone;
+    final secs = (suggested['duration_seconds'] as num?)?.toInt() ?? 30;
+    return ProposedWatering(
+      zoneId: z.id,
+      zoneCode: z.code,
+      seconds: secs,
+      state: ActionState.executed,
+    );
+  }
+
+  AssistantPhase _parsePhase(String? raw) {
+    return switch (raw) {
+      'context' => AssistantPhase.context,
+      'thinking' => AssistantPhase.thinking,
+      'tool_call' => AssistantPhase.toolCall,
+      'responding' => AssistantPhase.responding,
+      'done' => AssistantPhase.done,
+      _ => AssistantPhase.thinking,
+    };
+  }
+
+  ChatMessage _buildOfflineReply(
     String question,
     Greenhouse gh,
+    Zone dry,
     String lang,
-  ) async {
-    final driest = [...gh.zones]
-      ..sort((a, b) => a.soilMoisture.compareTo(b.soilMoisture));
-    final dry = driest.first;
-
-    final api = _api;
-    if (api != null && api.hasToken) {
-      try {
-        final resp = await api.sendChat(
-          message: question,
-          zoneId: dry.id,
-          conversationId: _backendConversationId,
-        );
-        _backendConversationId = resp['conversation_id']?.toString();
-        final replyText = (resp['reply'] ?? '').toString();
-        final suggested = resp['action_suggested'];
-        ProposedWatering? action;
-        if (suggested is Map<String, dynamic>) {
-          final type = suggested['type']?.toString() ?? '';
-          final zId = suggested['zone_id']?.toString() ?? dry.id;
-          final z = gh.zoneById(zId) ?? dry;
-          final secs = (suggested['duration_seconds'] as num?)?.toInt() ?? 30;
-          if (type == 'IRRIGATION_TRIGGERED') {
-            action = ProposedWatering(
-              zoneId: z.id,
-              zoneCode: z.code,
-              seconds: secs,
-              state: ActionState.executed,
-            );
-          }
-        }
-        return ChatMessage(
-          id: nextId(),
-          author: ChatAuthor.assistant,
-          sentAt: DateTime.now(),
-          text: replyText,
-          action: action,
-        );
-      } catch (_) {
-        // Fallback to local grounded reply if backend request fails temporarily.
-      }
-    }
-
-    await Future<void>.delayed(latency);
+  ) {
     final fr = lang == 'fr';
     final q = question.toLowerCase();
     final t = gh.microclimate.airTemperature.toStringAsFixed(1);
@@ -192,6 +214,136 @@ class ChatRepository {
           ? 'Résumé en direct : $t °C, $h % d\'humidité, réservoir à ${gh.tank.percent} %. La zone ${dry.code} est la plus sèche ($m %). Voulez-vous que je planifie un arrosage ?'
           : 'Live summary: $t °C, $h% humidity, reservoir at ${gh.tank.percent}%. Zone ${dry.code} is the driest ($m%). Shall I schedule a watering?',
     );
+  }
+
+  Stream<ChatStreamEvent> askStream(
+    String question,
+    Greenhouse gh,
+    String lang,
+  ) async* {
+    final driest = [...gh.zones]
+      ..sort((a, b) => a.soilMoisture.compareTo(b.soilMoisture));
+    final dry = driest.first;
+    final fr = lang == 'fr';
+
+    final api = _api;
+    if (api != null && api.hasToken) {
+      var yieldedMeaningful = false;
+      try {
+        await for (final evt in api.streamChat(
+          message: question,
+          zoneId: dry.id,
+          conversationId: _backendConversationId,
+        )) {
+          final type = evt['type']?.toString() ?? '';
+          switch (type) {
+            case 'status':
+              yield ChatStatusEvent(
+                _parsePhase(evt['phase']?.toString()),
+                evt['label']?.toString() ?? '',
+                detail: evt['detail']?.toString(),
+              );
+            case 'thought':
+              final delta = evt['delta']?.toString() ?? '';
+              if (delta.isNotEmpty) yield ChatThoughtEvent(delta);
+            case 'tool':
+              yieldedMeaningful = true;
+              yield ChatToolEvent(
+                evt['name']?.toString() ?? 'tool',
+                evt['status']?.toString() ?? 'calling',
+                detail: evt['detail']?.toString(),
+              );
+            case 'token':
+              final delta = evt['delta']?.toString() ?? '';
+              if (delta.isNotEmpty) {
+                yieldedMeaningful = true;
+                yield ChatTokenEvent(delta);
+              }
+            case 'done':
+              yieldedMeaningful = true;
+              _backendConversationId = evt['conversation_id']?.toString();
+              final action = _parseSuggestedAction(
+                evt['action_suggested'],
+                gh,
+                dry,
+              );
+              yield ChatDoneEvent(
+                reply: evt['reply']?.toString(),
+                action: action,
+              );
+          }
+        }
+        if (yieldedMeaningful) return;
+      } catch (_) {
+        if (yieldedMeaningful) {
+          yield const ChatDoneEvent();
+          return;
+        }
+      }
+    }
+
+    yield ChatStatusEvent(
+      AssistantPhase.context,
+      fr ? 'Lecture des capteurs de la serre...' : 'Reading greenhouse telemetry...',
+    );
+    yield ChatStatusEvent(
+      AssistantPhase.thinking,
+      fr ? 'Analyse agronomique...' : 'Analyzing telemetry...',
+    );
+    await Future<void>.delayed(latency);
+
+    final offlineMsg = _buildOfflineReply(question, gh, dry, lang);
+    yield ChatStatusEvent(
+      AssistantPhase.responding,
+      fr ? 'Rédaction de la réponse...' : 'Writing response...',
+    );
+    final throttleWords = latency > const Duration(milliseconds: 50);
+    for (final match in RegExp(r'\S+\s*|\n+').allMatches(offlineMsg.text)) {
+      final chunk = match.group(0);
+      if (chunk != null && chunk.isNotEmpty) {
+        yield ChatTokenEvent(chunk);
+        if (throttleWords) {
+          await Future<void>.delayed(const Duration(milliseconds: 18));
+        }
+      }
+    }
+    yield ChatDoneEvent(reply: offlineMsg.text, action: offlineMsg.action);
+  }
+
+  Future<ChatMessage> ask(
+    String question,
+    Greenhouse gh,
+    String lang,
+  ) async {
+    final driest = [...gh.zones]
+      ..sort((a, b) => a.soilMoisture.compareTo(b.soilMoisture));
+    final dry = driest.first;
+
+    final api = _api;
+    if (api != null && api.hasToken) {
+      try {
+        final resp = await api.sendChat(
+          message: question,
+          zoneId: dry.id,
+          conversationId: _backendConversationId,
+        );
+        _backendConversationId = resp['conversation_id']?.toString();
+        final replyText = (resp['reply'] ?? '').toString();
+        final action = _parseSuggestedAction(resp['action_suggested'], gh, dry);
+        return ChatMessage(
+          id: nextId(),
+          author: ChatAuthor.assistant,
+          sentAt: DateTime.now(),
+          text: replyText,
+          action: action,
+        );
+      } catch (_) {
+        // Fallback to local grounded reply if backend request fails temporarily.
+      }
+    }
+
+    await Future<void>.delayed(latency);
+    return _buildOfflineReply(question, gh, dry, lang);
   }
 
   /// Mock speech-to-text transcript.

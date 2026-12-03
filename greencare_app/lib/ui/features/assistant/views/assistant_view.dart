@@ -28,6 +28,9 @@ class AssistantView extends StatefulWidget {
 class _AssistantViewState extends State<AssistantView> {
   final _inputController = TextEditingController();
   final _scrollController = ScrollController();
+  int _lastMsgCount = 0;
+  int _lastMsgTextLen = 0;
+  String _lastActivityLabel = '';
 
   @override
   void didChangeDependencies() {
@@ -180,6 +183,20 @@ class _AssistantViewState extends State<AssistantView> {
     final lang = context.watch<SettingsViewModel>().locale.languageCode;
     final userName = context.watch<SessionViewModel>().user?.firstName ?? 'Yasmine';
 
+    final currentCount = vm.messages.length;
+    final lastMsg = vm.messages.isNotEmpty ? vm.messages.last : null;
+    final currentTextLen = lastMsg?.text.length ?? 0;
+    final currentActLabel = lastMsg?.activity?.currentLabel ?? '';
+    if (currentCount != _lastMsgCount ||
+        (vm.isThinking &&
+            (currentTextLen != _lastMsgTextLen ||
+                currentActLabel != _lastActivityLabel))) {
+      _lastMsgCount = currentCount;
+      _lastMsgTextLen = currentTextLen;
+      _lastActivityLabel = currentActLabel;
+      _scrollToBottom();
+    }
+
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 920),
@@ -252,11 +269,8 @@ class _AssistantViewState extends State<AssistantView> {
                   horizontal: Gap.page,
                   vertical: Gap.lg,
                 ),
-                itemCount: vm.messages.length + (vm.isThinking ? 1 : 0),
+                itemCount: vm.messages.length,
                 itemBuilder: (context, index) {
-                  if (index == vm.messages.length) {
-                    return _ThinkingBubble(label: l10n.thinking);
-                  }
                   final msg = vm.messages[index];
                   return _MessageBubble(
                     message: msg,
@@ -643,13 +657,20 @@ class _MessageBubble extends StatelessWidget {
                       ),
                       const SizedBox(height: 4),
                     ],
-                    Text(
-                      message.text,
-                      style: text.bodyMedium!.copyWith(
-                        color: isUser ? c.onAccent : c.ink,
+                    if (!isUser && message.activity != null) ...[
+                      _AssistantActivityIndicator(activity: message.activity!),
+                      if (message.text.isNotEmpty) const SizedBox(height: Gap.sm),
+                    ],
+                    if (message.text.isNotEmpty)
+                      Text(
+                        message.text,
+                        style: text.bodyMedium!.copyWith(
+                          color: isUser ? c.onAccent : c.ink,
+                        ),
                       ),
-                    ),
-                    if (!isUser) ...[
+                    if (!isUser &&
+                        !message.isStreaming &&
+                        message.text.isNotEmpty) ...[
                       const SizedBox(height: Gap.sm),
                       Align(
                         alignment: Alignment.centerRight,
@@ -798,38 +819,189 @@ class _ProposedActionCard extends StatelessWidget {
   }
 }
 
-class _ThinkingBubble extends StatelessWidget {
-  const _ThinkingBubble({required this.label});
-  final String label;
+class _AssistantActivityIndicator extends StatefulWidget {
+  const _AssistantActivityIndicator({required this.activity});
+
+  final AssistantActivity activity;
+
+  @override
+  State<_AssistantActivityIndicator> createState() =>
+      _AssistantActivityIndicatorState();
+}
+
+class _AssistantActivityIndicatorState
+    extends State<_AssistantActivityIndicator> {
+  bool _expanded = false;
+
+  IconData _phaseIcon(AssistantPhase phase) {
+    return switch (phase) {
+      AssistantPhase.context => PhosphorIconsRegular.leaf,
+      AssistantPhase.thinking => PhosphorIconsRegular.sparkle,
+      AssistantPhase.toolCall => PhosphorIconsRegular.cpu,
+      AssistantPhase.responding => PhosphorIconsRegular.waveform,
+      AssistantPhase.done => PhosphorIconsRegular.checkCircle,
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: Gap.md),
-        child: Shimmer(
-          child: Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: Gap.md,
-              vertical: Gap.sm,
-            ),
-            decoration: BoxDecoration(
-              color: c.surface,
-              borderRadius: BorderRadius.circular(Radii.pill),
-              border: Border.all(color: c.hairline),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(PhosphorIconsRegular.sparkle, size: 15, color: c.accent),
-                const SizedBox(width: Gap.sm),
-                Text(label, style: Theme.of(context).textTheme.bodySmall),
-              ],
+    final text = Theme.of(context).textTheme;
+    final act = widget.activity;
+    final hasDetails =
+        act.steps.isNotEmpty || act.thoughtBuffer.trim().isNotEmpty;
+
+    final headerText = Text(
+      act.currentLabel,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: text.labelMedium!.copyWith(
+        color: act.isStreaming ? c.ink : c.inkMuted,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+
+    return Container(
+      decoration: BoxDecoration(
+        color: c.surfaceMuted,
+        borderRadius: BorderRadius.circular(Radii.md),
+        border: Border.all(color: c.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Pressable(
+            key: const Key('assistant_activity_toggle'),
+            onTap: hasDetails
+                ? () => setState(() => _expanded = !_expanded)
+                : null,
+            borderRadius: BorderRadius.circular(Radii.md),
+            semanticLabel: act.currentLabel,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: Gap.sm + 2,
+                vertical: Gap.xs + 3,
+              ),
+              child: Row(
+                children: [
+                  if (act.isStreaming) ...[
+                    LiveDot(color: c.accent, size: 6),
+                    const SizedBox(width: Gap.xs + 2),
+                  ],
+                  Icon(
+                    _phaseIcon(act.phase),
+                    size: 14,
+                    color: c.accent,
+                  ),
+                  const SizedBox(width: Gap.xs + 2),
+                  Expanded(
+                    child: act.isStreaming
+                        ? Shimmer(child: headerText)
+                        : headerText,
+                  ),
+                  if (hasDetails) ...[
+                    const SizedBox(width: Gap.xs),
+                    AnimatedRotation(
+                      turns: _expanded ? 0.25 : 0.0,
+                      duration: const Duration(milliseconds: 180),
+                      child: Icon(
+                        PhosphorIconsRegular.caretRight,
+                        size: 14,
+                        color: c.inkMuted,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
-        ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+            child: _expanded && hasDetails
+                ? Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      Gap.sm + 2,
+                      0,
+                      Gap.sm + 2,
+                      Gap.sm,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Divider(height: 1),
+                        const SizedBox(height: Gap.xs + 2),
+                        for (final step in act.steps)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 3),
+                                  child: step.completed
+                                      ? Icon(
+                                          PhosphorIconsRegular.checkCircle,
+                                          size: 13,
+                                          color: c.accent,
+                                        )
+                                      : LiveDot(color: c.accent, size: 6),
+                                ),
+                                const SizedBox(width: Gap.xs + 2),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        step.label,
+                                        style: text.bodySmall!.copyWith(
+                                          color: c.ink,
+                                          fontWeight: step.completed
+                                              ? FontWeight.w400
+                                              : FontWeight.w600,
+                                        ),
+                                      ),
+                                      if (step.detail != null &&
+                                          step.detail!.isNotEmpty)
+                                        Text(
+                                          step.detail!,
+                                          style: AppTheme.mono(
+                                            size: 11,
+                                            color: c.inkMuted,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (act.thoughtBuffer.trim().isNotEmpty) ...[
+                          const SizedBox(height: Gap.xs),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(Gap.sm),
+                            decoration: BoxDecoration(
+                              color: c.surface,
+                              borderRadius: BorderRadius.circular(Radii.sm),
+                              border: Border.all(color: c.hairline),
+                            ),
+                            child: Text(
+                              act.thoughtBuffer.trim(),
+                              style: text.bodySmall!.copyWith(
+                                color: c.inkMuted,
+                                fontStyle: FontStyle.italic,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
       ),
     );
   }
