@@ -9,6 +9,7 @@ import 'data/repositories/chat_repository.dart';
 import 'data/repositories/diagnostic_repository.dart';
 import 'data/repositories/greenhouse_repository.dart';
 import 'data/services/backend_api_client.dart';
+import 'data/services/voice_service.dart';
 import 'l10n/app_localizations.dart';
 import 'ui/core/routing/app_router.dart';
 import 'ui/core/theme/app_theme.dart';
@@ -30,6 +31,7 @@ class GreenCareApp extends StatefulWidget {
     this.greenhouseRepository,
     this.chatRepository,
     this.diagnosticRepository,
+    this.voiceService,
     this.initialLocale = const Locale('fr'),
   });
 
@@ -37,6 +39,7 @@ class GreenCareApp extends StatefulWidget {
   final GreenhouseRepository? greenhouseRepository;
   final ChatRepository? chatRepository;
   final DiagnosticRepository? diagnosticRepository;
+  final VoiceService? voiceService;
   final Locale initialLocale;
 
   @override
@@ -65,6 +68,7 @@ class _GreenCareAppState extends State<GreenCareApp> {
   late final AssistantViewModel _assistantVm = AssistantViewModel(
     chatRepository: _chatRepo,
     greenhouseRepository: _ghRepo,
+    voiceService: widget.voiceService,
   );
   late final DiagnosticViewModel _diagnosticVm = DiagnosticViewModel(
     diagnosticRepository: _diagRepo,

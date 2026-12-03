@@ -275,7 +275,7 @@ class _AssistantViewState extends State<AssistantView> {
                   return _MessageBubble(
                     message: msg,
                     isPlaying: vm.playingMessageId == msg.id,
-                    onToggleSpeak: () => vm.toggleSpeak(msg.id),
+                    onToggleSpeak: () => vm.toggleSpeak(msg.id, lang),
                     onConfirmAction: () {
                       final ok = vm.confirmWateringAction(msg.id);
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -350,7 +350,11 @@ class _AssistantViewState extends State<AssistantView> {
                     const SizedBox(width: Gap.sm),
                     Expanded(
                       child: Text(
-                        l10n.listening,
+                        vm.liveTranscript.isNotEmpty
+                            ? vm.liveTranscript
+                            : l10n.listening,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
                         style: text.labelMedium!.copyWith(
                           color: c.accent,
                           fontWeight: FontWeight.w600,
@@ -360,6 +364,51 @@ class _AssistantViewState extends State<AssistantView> {
                     TextButton(
                       onPressed: () => vm.toggleListening(lang),
                       child: Text(l10n.stopListening),
+                    ),
+                  ],
+                ),
+              ),
+
+            // Voice error banner
+            if (vm.voiceError != null && !vm.isListening)
+              Container(
+                margin: const EdgeInsets.fromLTRB(
+                  Gap.page,
+                  Gap.xs,
+                  Gap.page,
+                  0,
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Gap.md,
+                  vertical: Gap.xs + 2,
+                ),
+                decoration: BoxDecoration(
+                  color: c.criticalSoft,
+                  borderRadius: BorderRadius.circular(Radii.md),
+                  border: Border.all(color: c.critical.withValues(alpha: 0.3)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      PhosphorIconsRegular.warningOctagon,
+                      size: 16,
+                      color: c.critical,
+                    ),
+                    const SizedBox(width: Gap.sm),
+                    Expanded(
+                      child: Text(
+                        vm.voiceError!,
+                        style: text.bodySmall!.copyWith(color: c.critical),
+                      ),
+                    ),
+                    IconButton(
+                      icon: Icon(
+                        PhosphorIconsRegular.x,
+                        size: 16,
+                        color: c.critical,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: vm.clearVoiceError,
                     ),
                   ],
                 ),
@@ -394,6 +443,7 @@ class _AssistantViewState extends State<AssistantView> {
                 child: Row(
                   children: [
                     Pressable(
+                      key: const Key('voice_mic_button'),
                       onTap: () => vm.toggleListening(lang),
                       borderRadius: BorderRadius.circular(Radii.pill),
                       semanticLabel:

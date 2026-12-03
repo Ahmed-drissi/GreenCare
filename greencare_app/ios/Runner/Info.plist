@@ -26,6 +26,10 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>GreenCare uses the microphone so you can ask questions to the AI agronomist by voice.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>GreenCare uses speech recognition to transcribe your voice questions for the AI agronomist.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

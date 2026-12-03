@@ -4,15 +4,70 @@ import 'package:greencare/data/repositories/auth_repository.dart';
 import 'package:greencare/data/repositories/chat_repository.dart';
 import 'package:greencare/data/repositories/diagnostic_repository.dart';
 import 'package:greencare/data/repositories/greenhouse_repository.dart';
+import 'package:greencare/data/services/voice_service.dart';
 import 'package:greencare/main.dart';
 import 'package:greencare/ui/core/theme/app_theme.dart';
+
+class _FakeVoiceService implements VoiceService {
+  String? spokenText;
+  String? spokenLang;
+  void Function()? _onComplete;
+  void Function(String text, bool isFinal)? _onResult;
+  bool stoppedSpeaking = false;
+
+  @override
+  Future<bool> startListening({
+    required String lang,
+    required void Function(String text, bool isFinal) onResult,
+    required void Function() onDone,
+    void Function(String message)? onError,
+  }) async {
+    _onResult = onResult;
+    onResult('État des tomates', false);
+    return true;
+  }
+
+  void emitFinal(String text) {
+    _onResult?.call(text, true);
+  }
+
+  @override
+  Future<void> stopListening() async {}
+
+  @override
+  Future<void> speak(
+    String text, {
+    required String lang,
+    required void Function() onComplete,
+  }) async {
+    spokenText = text;
+    spokenLang = lang;
+    _onComplete = onComplete;
+  }
+
+  void completeSpeak() {
+    _onComplete?.call();
+  }
+
+  @override
+  Future<void> stopSpeaking() async {
+    stoppedSpeaking = true;
+    _onComplete = null;
+  }
+
+  @override
+  Future<void> dispose() async {}
+}
 
 void main() {
   setUpAll(() {
     AppTheme.useGoogleFonts = false;
   });
 
-  GreenCareApp buildTestApp(GreenhouseRepository ghRepo) {
+  GreenCareApp buildTestApp(
+    GreenhouseRepository ghRepo, {
+    VoiceService? voiceService,
+  }) {
     return GreenCareApp(
       authRepository: AuthRepository(delay: const Duration(milliseconds: 10)),
       greenhouseRepository: ghRepo,
@@ -20,6 +75,7 @@ void main() {
       diagnosticRepository: DiagnosticRepository(
         stepDelay: const Duration(milliseconds: 10),
       ),
+      voiceService: voiceService ?? _FakeVoiceService(),
     );
   }
 
@@ -205,6 +261,53 @@ void main() {
       expect(find.byKey(const Key('diagnose_gallery_button')), findsOneWidget);
       expect(find.text('Plante liée'), findsNothing);
       expect(find.text('Zone A · Tomates'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      ghRepo.dispose();
+    },
+  );
+
+  testWidgets(
+    'Assistant supports live STT transcript submission and TTS playback toggle',
+    (WidgetTester tester) async {
+      final ghRepo = GreenhouseRepository(
+        connectDelay: const Duration(milliseconds: 10),
+        tick: const Duration(minutes: 5),
+      );
+      final fakeVoice = _FakeVoiceService();
+
+      await tester.pumpWidget(buildTestApp(ghRepo, voiceService: fakeVoice));
+      await tester.pump(const Duration(milliseconds: 50));
+      await signIn(tester);
+
+      await tester.tap(find.text('Assistant'));
+      await tester.pump(const Duration(milliseconds: 80));
+
+      // Start STT listening and verify partial live transcript renders.
+      await tester.tap(find.byKey(const Key('voice_mic_button')));
+      await tester.pump(const Duration(milliseconds: 30));
+      expect(find.text('État des tomates'), findsOneWidget);
+
+      // Finalize STT result -> submits voice question and streams assistant reply.
+      fakeVoice.emitFinal('Faut-il arroser aujourd hui ?');
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('Faut-il arroser aujourd hui ?'), findsOneWidget);
+
+      // Trigger TTS playback on the assistant reply and verify toggle state.
+      await tester.ensureVisible(find.text('Lire à voix haute').last);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(find.text('Lire à voix haute').last);
+      await tester.pump(const Duration(milliseconds: 30));
+
+      expect(fakeVoice.spokenText, isNotNull);
+      expect(fakeVoice.spokenLang, 'fr');
+      expect(find.text('Arrêter la lecture'), findsOneWidget);
+
+      fakeVoice.completeSpeak();
+      await tester.pump(const Duration(milliseconds: 30));
+      expect(find.text('Arrêter la lecture'), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
       ghRepo.dispose();

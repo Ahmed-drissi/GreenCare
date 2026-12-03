@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../../../data/repositories/chat_repository.dart';
 import '../../../../data/repositories/greenhouse_repository.dart';
+import '../../../../data/services/voice_service.dart';
 import '../../../../domain/models/chat.dart';
 
 /// State & commands for the AI Agronomist Assistant (US #29-#32).
@@ -11,11 +12,14 @@ class AssistantViewModel extends ChangeNotifier {
   AssistantViewModel({
     required ChatRepository chatRepository,
     required GreenhouseRepository greenhouseRepository,
+    VoiceService? voiceService,
   })  : _chat = chatRepository,
-        _greenhouse = greenhouseRepository;
+        _greenhouse = greenhouseRepository,
+        _voice = voiceService ?? DeviceVoiceService();
 
   final ChatRepository _chat;
   final GreenhouseRepository _greenhouse;
+  final VoiceService _voice;
 
   String _conversationId = 'conv-active';
   DateTime _startedAt = DateTime.now();
@@ -30,15 +34,26 @@ class AssistantViewModel extends ChangeNotifier {
   bool _isListening = false;
   bool get isListening => _isListening;
 
+  String _liveTranscript = '';
+  String get liveTranscript => _liveTranscript;
+
+  String? _voiceError;
+  String? get voiceError => _voiceError;
+
   String? _playingMessageId;
   String? get playingMessageId => _playingMessageId;
 
   bool _seeded = false;
   bool _disposed = false;
+  bool _submittedCurrentSpeech = false;
   String? _seededLang;
-  Timer? _listenTimer;
-  Timer? _speakTimer;
   StreamSubscription<ChatStreamEvent>? _streamSub;
+
+  void clearVoiceError() {
+    if (_voiceError == null) return;
+    _voiceError = null;
+    _notify();
+  }
 
   void ensureSeeded(String lang, String userName) {
     if (_seeded && _seededLang == lang) return;
@@ -320,40 +335,103 @@ class AssistantViewModel extends ChangeNotifier {
     );
   }
 
-  /// Simulates speech-to-text capture (US #31) and immediately submits it.
-  void toggleListening(String lang) {
+  /// Captures live Speech-to-Text (US #31) and submits on completion.
+  Future<void> toggleListening(String lang) async {
     if (_isListening) {
-      _listenTimer?.cancel();
+      await _voice.stopListening();
+      if (_disposed) return;
       _isListening = false;
+      final pending = _liveTranscript.trim();
+      _liveTranscript = '';
       _notify();
+      if (pending.isNotEmpty && !_submittedCurrentSpeech) {
+        _submittedCurrentSpeech = true;
+        await sendQuestion(pending, lang, viaVoice: true);
+      }
       return;
     }
     if (_isThinking) return;
+
+    if (_playingMessageId != null) {
+      await _voice.stopSpeaking();
+      _playingMessageId = null;
+    }
+
+    _liveTranscript = '';
+    _voiceError = null;
+    _submittedCurrentSpeech = false;
     _isListening = true;
     _notify();
-    _listenTimer = Timer(const Duration(milliseconds: 1400), () {
-      if (_disposed || !_isListening) return;
+
+    final started = await _voice.startListening(
+      lang: lang,
+      onResult: (recognized, isFinal) {
+        if (_disposed || !_isListening) return;
+        _liveTranscript = recognized;
+        _notify();
+        final cleaned = recognized.trim();
+        if (isFinal && cleaned.isNotEmpty && !_submittedCurrentSpeech) {
+          _submittedCurrentSpeech = true;
+          _isListening = false;
+          _liveTranscript = '';
+          _notify();
+          unawaited(_voice.stopListening());
+          unawaited(sendQuestion(cleaned, lang, viaVoice: true));
+        }
+      },
+      onDone: () {
+        if (_disposed || !_isListening) return;
+        _isListening = false;
+        final cleaned = _liveTranscript.trim();
+        _liveTranscript = '';
+        _notify();
+        if (cleaned.isNotEmpty && !_submittedCurrentSpeech) {
+          _submittedCurrentSpeech = true;
+          unawaited(sendQuestion(cleaned, lang, viaVoice: true));
+        }
+      },
+      onError: (errMsg) {
+        if (_disposed) return;
+        _isListening = false;
+        _liveTranscript = '';
+        _voiceError = errMsg;
+        _notify();
+      },
+    );
+
+    if (!started && !_disposed && _isListening) {
       _isListening = false;
       _notify();
-      sendQuestion(_chat.transcribe(lang), lang, viaVoice: true);
-    });
+    }
   }
 
-  /// Simulates text-to-speech playback for an assistant reply (US #31).
-  void toggleSpeak(String messageId) {
-    _speakTimer?.cancel();
+  /// Speaks or stops Text-to-Speech playback for an assistant reply (US #31).
+  Future<void> toggleSpeak(String messageId, String lang) async {
     if (_playingMessageId == messageId) {
+      await _voice.stopSpeaking();
+      if (_disposed) return;
       _playingMessageId = null;
       _notify();
       return;
     }
+
+    final idx = _messages.indexWhere((m) => m.id == messageId);
+    if (idx == -1) return;
+    final msgText = _messages[idx].text.trim();
+    if (msgText.isEmpty) return;
+
     _playingMessageId = messageId;
     _notify();
-    _speakTimer = Timer(const Duration(seconds: 4), () {
-      if (_disposed) return;
-      _playingMessageId = null;
-      _notify();
-    });
+    await _voice.speak(
+      msgText,
+      lang: lang,
+      onComplete: () {
+        if (!_disposed && _playingMessageId == messageId) {
+          _playingMessageId = null;
+          _notify();
+        }
+      },
+    );
   }
 
   /// Executes the inline proposed watering action (US #30).
@@ -390,11 +468,13 @@ class AssistantViewModel extends ChangeNotifier {
   }
 
   void startNewConversation(String lang, String userName) {
-    _listenTimer?.cancel();
-    _speakTimer?.cancel();
     _streamSub?.cancel();
+    unawaited(_voice.stopListening());
+    unawaited(_voice.stopSpeaking());
     _isThinking = false;
     _isListening = false;
+    _liveTranscript = '';
+    _voiceError = null;
     _playingMessageId = null;
     if (_messages.any((m) => m.author == ChatAuthor.user)) {
       _archiveCurrent(_messages.first.text);
@@ -404,11 +484,13 @@ class AssistantViewModel extends ChangeNotifier {
   }
 
   void openConversation(Conversation conv) {
-    _listenTimer?.cancel();
-    _speakTimer?.cancel();
     _streamSub?.cancel();
+    unawaited(_voice.stopListening());
+    unawaited(_voice.stopSpeaking());
     _isThinking = false;
     _isListening = false;
+    _liveTranscript = '';
+    _voiceError = null;
     _playingMessageId = null;
     _conversationId = conv.id;
     _startedAt = conv.startedAt;
@@ -425,9 +507,8 @@ class AssistantViewModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _listenTimer?.cancel();
-    _speakTimer?.cancel();
     _streamSub?.cancel();
+    unawaited(_voice.dispose());
     super.dispose();
   }
 }
