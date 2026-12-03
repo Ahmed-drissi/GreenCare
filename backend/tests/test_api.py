@@ -759,3 +759,35 @@ def test_local_llm_receives_all_zones_context(client, monkeypatch: pytest.Monkey
     assert {"zone_1", "zone_2", "zone_3", "zone_4"}.issubset(zone_ids)
     for zid in ("zone_1", "zone_2", "zone_3", "zone_4"):
         assert zid in captured_system[0]
+
+
+def test_datastore_falls_back_to_local_on_firestore_quota_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from unittest.mock import MagicMock
+
+    from app.core import firebase as fb_mod
+    from app.core.config import Settings
+
+    cred_file = tmp_path / "sa.json"
+    cred_file.write_text("{}", encoding="utf-8")
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        f"DEMO_MODE=false\n"
+        f"FIREBASE_CREDENTIALS_PATH={cred_file}\n"
+        f"FIREBASE_DATABASE_URL=https://example-default-rtdb.firebaseio.com\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("DEMO_MODE", raising=False)
+    fb_settings = Settings(_env_file=env_file)
+    assert fb_settings.firebase_enabled is True
+
+    monkeypatch.setattr(fb_mod.firebase_admin, "_apps", [object()])
+    monkeypatch.setattr(fb_mod.fb_firestore, "client", lambda: MagicMock())
+    monkeypatch.setattr(
+        fb_mod.DataStore,
+        "_ensure_firebase_seeded",
+        lambda self: (_ for _ in ()).throw(RuntimeError("429 Quota exceeded.")),
+    )
+
+    store = fb_mod.DataStore(settings=fb_settings, local_store_path=tmp_path / "fallback.json")
+    assert store.mode == "local_simulator"
+    assert len(store.list_zones()) == 4

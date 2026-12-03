@@ -6,6 +6,7 @@ import copy
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import random
@@ -16,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import Settings, get_settings
+
+logger = logging.getLogger(__name__)
 
 try:
     import firebase_admin
@@ -392,9 +395,19 @@ class DataStore:
                 cred,
                 {"databaseURL": self.settings.FIREBASE_DATABASE_URL},
             )
-        self._fs_client = fb_firestore.client()
-        self._firebase_ready = True
-        self._ensure_firebase_seeded()
+        try:
+            self._fs_client = fb_firestore.client()
+            self._firebase_ready = True
+            self._ensure_firebase_seeded()
+        except Exception as exc:
+            logger.warning(
+                "Firebase data store unavailable (%s); falling back to local store %s",
+                exc,
+                self._local_path,
+            )
+            self._firebase_ready = False
+            self._fs_client = None
+            self._load_or_seed_local()
 
     def _ensure_firebase_seeded(self) -> None:
         """Populate baseline zones/actuators in RTDB and Firestore if empty."""
