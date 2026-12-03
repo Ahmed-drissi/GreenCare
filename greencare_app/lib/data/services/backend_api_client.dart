@@ -315,4 +315,15 @@ class BackendApiClient {
       }
     }
   }
+
+  Future<List<Map<String, dynamic>>> fetchConversations() async {
+    final res = await _client.get(
+      Uri.parse('$baseUrl/assistant/conversations'),
+      headers: _headers(),
+    );
+    final decoded = await _decodeJson(res);
+    final items = decoded['items'];
+    if (items is! List) return const [];
+    return items.whereType<Map<String, dynamic>>().toList();
+  }
 }

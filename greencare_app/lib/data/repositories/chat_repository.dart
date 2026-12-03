@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import '../../domain/models/chat.dart';
 import '../../domain/models/greenhouse.dart';
 import '../services/backend_api_client.dart';
+import '../services/chat_storage.dart';
 
 sealed class ChatStreamEvent {
   const ChatStreamEvent();
@@ -33,88 +35,180 @@ class ChatTokenEvent extends ChatStreamEvent {
 }
 
 class ChatDoneEvent extends ChatStreamEvent {
-  const ChatDoneEvent({this.reply, this.action});
+  const ChatDoneEvent({this.conversationId, this.reply, this.action});
+  final String? conversationId;
   final String? reply;
   final ProposedWatering? action;
 }
 
 /// Agronomist LLM repository (US #29/#30/#32). Calls FastAPI `/assistant/chat`
-/// when [apiClient] is authenticated, or falls back to local contextual replies
-/// in offline/test mode.
+/// when [apiClient] is authenticated, persists conversations locally via
+/// [ChatStorage], and syncs saved conversations from `/assistant/conversations`.
 class ChatRepository {
   ChatRepository({
     this.latency = const Duration(milliseconds: 1400),
     BackendApiClient? apiClient,
-  }) : _api = apiClient;
+    ChatStorage? storage,
+  })  : _api = apiClient,
+        _storage = storage ?? createChatStorage();
+
+  static const int _maxPersistedConversations = 50;
 
   final Duration latency;
   final BackendApiClient? _api;
+  final ChatStorage _storage;
   String? _backendConversationId;
   int _seq = 0;
+  bool _localLoaded = false;
   final List<Conversation> _history = [];
 
   List<Conversation> get history => List.unmodifiable(_history);
 
   String nextId() => 'msg-${_seq++}';
 
-  void seedHistory(String lang) {
-    if (_history.isNotEmpty) return;
-    final now = DateTime.now();
-    final fr = lang == 'fr';
-    _history.addAll([
-      Conversation(
-        id: 'conv-1',
-        title: fr ? 'Feuilles jaunes sur les tomates' : 'Yellow leaves on tomatoes',
-        startedAt: now.subtract(const Duration(days: 1, hours: 2)),
-        messages: [
-          ChatMessage(
-            id: nextId(),
-            author: ChatAuthor.user,
-            text: fr
-                ? 'Les feuilles basses des tomates jaunissent, que faire ?'
-                : 'Lower tomato leaves are turning yellow, what should I do?',
-            sentAt: now.subtract(const Duration(days: 1, hours: 2)),
-          ),
-          ChatMessage(
-            id: nextId(),
-            author: ChatAuthor.assistant,
-            text: fr
-                ? "Avec 58 % d'humidité du sol, ce n'est pas un manque d'eau. Un jaunissement par le bas en stade adulte indique souvent une carence en azote : apportez un engrais équilibré dilué."
-                : 'With 58% soil moisture this is not a water issue. Bottom-up yellowing at the adult stage usually points to nitrogen deficiency: feed a diluted balanced fertiliser.',
-            sentAt: now.subtract(const Duration(days: 1, hours: 2)),
-          ),
-        ],
-      ),
-      Conversation(
-        id: 'conv-2',
-        title: fr ? 'Photopériode du basilic' : 'Basil photoperiod',
-        startedAt: now.subtract(const Duration(days: 3)),
-        messages: [
-          ChatMessage(
-            id: nextId(),
-            author: ChatAuthor.user,
-            text: fr
-                ? 'Combien de lumière pour les jeunes basilics ?'
-                : 'How much light do young basil plants need?',
-            sentAt: now.subtract(const Duration(days: 3)),
-          ),
-          ChatMessage(
-            id: nextId(),
-            author: ChatAuthor.assistant,
-            text: fr
-                ? 'Au stade enfant, visez 16 h par jour. Les LED d\'appoint complètent automatiquement la lumière naturelle.'
-                : 'At the seedling stage aim for 16 h a day. The grow lights top up natural light automatically.',
-            sentAt: now.subtract(const Duration(days: 3)),
-          ),
-        ],
-      ),
-    ]);
+  void setActiveBackendConversationId(String? id) {
+    _backendConversationId = id;
+  }
+
+  Future<void> loadHistory() async {
+    if (!_localLoaded) {
+      _localLoaded = true;
+      final raw = await _storage.readRaw();
+      if (raw != null && raw.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is List) {
+            final loaded = decoded
+                .whereType<Map<String, dynamic>>()
+                .map(Conversation.fromJson)
+                .where((c) => c.messages.isNotEmpty)
+                .toList();
+            _mergeConversations(loaded);
+          }
+        } catch (_) {
+          // Ignore corrupted local cache and rebuild from fresh chats.
+        }
+      }
+    }
+
+    final api = _api;
+    if (api != null && api.hasToken) {
+      try {
+        final items = await api.fetchConversations();
+        final remote = items
+            .map(_conversationFromBackend)
+            .whereType<Conversation>()
+            .toList();
+        if (remote.isNotEmpty) {
+          _mergeConversations(remote);
+          await _persistHistory();
+        }
+      } catch (_) {
+        // Keep locally persisted history when offline or unreachable.
+      }
+    }
+  }
+
+  Conversation? _conversationFromBackend(Map<String, dynamic> raw) {
+    final id = raw['id']?.toString() ?? '';
+    if (id.isEmpty) return null;
+    final rawMsgs = raw['messages'] as List<dynamic>? ?? const [];
+    final msgs = <ChatMessage>[];
+    String? firstUserTitle;
+    for (var i = 0; i < rawMsgs.length; i++) {
+      final item = rawMsgs[i];
+      if (item is! Map<String, dynamic>) continue;
+      final sender = item['sender']?.toString().toUpperCase() ?? '';
+      final text = item['text']?.toString() ?? '';
+      if (text.isEmpty) continue;
+      final author =
+          sender == 'USER' ? ChatAuthor.user : ChatAuthor.assistant;
+      if (author == ChatAuthor.user && firstUserTitle == null) {
+        firstUserTitle = text;
+      }
+      final tsSec = (item['timestamp'] as num?)?.toInt();
+      final sentAt = tsSec != null
+          ? DateTime.fromMillisecondsSinceEpoch(
+              tsSec < 100000000000 ? tsSec * 1000 : tsSec,
+            )
+          : DateTime.now();
+      ProposedWatering? action;
+      final suggested = item['action_suggested'];
+      if (suggested is Map<String, dynamic> &&
+          suggested['type']?.toString() == 'IRRIGATION_TRIGGERED') {
+        final zId = suggested['zone_id']?.toString() ?? 'zone_1';
+        final code = switch (zId) {
+          'zone_1' => 'A',
+          'zone_2' => 'B',
+          'zone_3' => 'C',
+          'zone_4' => 'D',
+          _ => zId,
+        };
+        action = ProposedWatering(
+          zoneId: zId,
+          zoneCode: code,
+          seconds: (suggested['duration_seconds'] as num?)?.toInt() ?? 30,
+          state: ActionState.executed,
+        );
+      }
+      msgs.add(
+        ChatMessage(
+          id: '$id-$i',
+          author: author,
+          text: text,
+          sentAt: sentAt,
+          action: action,
+        ),
+      );
+    }
+    if (msgs.isEmpty) return null;
+    final convTs = (raw['timestamp'] as num?)?.toInt();
+    final startedAt = convTs != null
+        ? DateTime.fromMillisecondsSinceEpoch(
+            convTs < 100000000000 ? convTs * 1000 : convTs,
+          )
+        : msgs.first.sentAt;
+    return Conversation(
+      id: id,
+      title: firstUserTitle ?? msgs.first.text,
+      startedAt: startedAt,
+      messages: msgs,
+    );
+  }
+
+  void _mergeConversations(List<Conversation> incoming) {
+    final byId = <String, Conversation>{
+      for (final c in _history) c.id: c,
+    };
+    for (final next in incoming) {
+      final existing = byId[next.id];
+      if (existing == null ||
+          next.messages.length > existing.messages.length ||
+          (next.messages.length == existing.messages.length &&
+              next.startedAt.isAfter(existing.startedAt))) {
+        byId[next.id] = next;
+      }
+    }
+    final sorted = byId.values.toList()
+      ..sort((a, b) => b.startedAt.compareTo(a.startedAt));
+    _history
+      ..clear()
+      ..addAll(sorted.take(_maxPersistedConversations));
+  }
+
+  Future<void> _persistHistory() async {
+    final encoded = jsonEncode(_history.map((c) => c.toJson()).toList());
+    await _storage.writeRaw(encoded);
   }
 
   void archive(Conversation conversation) {
     if (conversation.messages.length < 2) return;
     _history.removeWhere((c) => c.id == conversation.id);
     _history.insert(0, conversation);
+    if (_history.length > _maxPersistedConversations) {
+      _history.removeRange(_maxPersistedConversations, _history.length);
+    }
+    unawaited(_persistHistory());
   }
 
   ProposedWatering? _parseSuggestedAction(
@@ -268,6 +362,7 @@ class ChatRepository {
                 dry,
               );
               yield ChatDoneEvent(
+                conversationId: _backendConversationId,
                 reply: evt['reply']?.toString(),
                 action: action,
               );

@@ -57,12 +57,17 @@ class AssistantViewModel extends ChangeNotifier {
 
   void ensureSeeded(String lang, String userName) {
     if (_seeded && _seededLang == lang) return;
-    _chat.seedHistory(lang);
+    unawaited(refreshHistory());
     if (!_seeded) {
       _resetToWelcome(lang, userName);
     }
     _seeded = true;
     _seededLang = lang;
+  }
+
+  Future<void> refreshHistory() async {
+    await _chat.loadHistory();
+    _notify();
   }
 
   void _resetToWelcome(String lang, String userName) {
@@ -304,7 +309,10 @@ class AssistantViewModel extends ChangeNotifier {
             );
             _notify();
 
-          case ChatDoneEvent(:final reply, :final action):
+          case ChatDoneEvent(:final conversationId, :final reply, :final action):
+            if (conversationId != null && conversationId.isNotEmpty) {
+              _conversationId = conversationId;
+            }
             finishStream(fallbackText: reply, action: action);
         }
       },
@@ -471,6 +479,7 @@ class AssistantViewModel extends ChangeNotifier {
     _streamSub?.cancel();
     unawaited(_voice.stopListening());
     unawaited(_voice.stopSpeaking());
+    _chat.setActiveBackendConversationId(null);
     _isThinking = false;
     _isListening = false;
     _liveTranscript = '';
@@ -487,6 +496,7 @@ class AssistantViewModel extends ChangeNotifier {
     _streamSub?.cancel();
     unawaited(_voice.stopListening());
     unawaited(_voice.stopSpeaking());
+    _chat.setActiveBackendConversationId(conv.id);
     _isThinking = false;
     _isListening = false;
     _liveTranscript = '';

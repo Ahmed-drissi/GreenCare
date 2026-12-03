@@ -4,6 +4,7 @@ import 'package:greencare/data/repositories/auth_repository.dart';
 import 'package:greencare/data/repositories/chat_repository.dart';
 import 'package:greencare/data/repositories/diagnostic_repository.dart';
 import 'package:greencare/data/repositories/greenhouse_repository.dart';
+import 'package:greencare/data/services/chat_storage.dart';
 import 'package:greencare/data/services/voice_service.dart';
 import 'package:greencare/main.dart';
 import 'package:greencare/ui/core/theme/app_theme.dart';
@@ -68,11 +69,15 @@ void main() {
   GreenCareApp buildTestApp(
     GreenhouseRepository ghRepo, {
     VoiceService? voiceService,
+    ChatStorage? chatStorage,
   }) {
     return GreenCareApp(
       authRepository: AuthRepository(delay: const Duration(milliseconds: 10)),
       greenhouseRepository: ghRepo,
-      chatRepository: ChatRepository(latency: const Duration(milliseconds: 10)),
+      chatRepository: ChatRepository(
+        latency: const Duration(milliseconds: 10),
+        storage: chatStorage ?? InMemoryChatStorage(),
+      ),
       diagnosticRepository: DiagnosticRepository(
         stepDelay: const Duration(milliseconds: 10),
       ),
@@ -356,6 +361,56 @@ void main() {
       expect(find.textContaining('Vérifier'), findsOneWidget);
       expect(find.byType(Table), findsOneWidget);
       expect(find.text('34%'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Chat history has no static seed and persists conversations across repository reloads',
+    (WidgetTester tester) async {
+      final sharedStorage = InMemoryChatStorage();
+      final ghRepo = GreenhouseRepository(
+        connectDelay: const Duration(milliseconds: 10),
+        tick: const Duration(minutes: 5),
+      );
+
+      await tester.pumpWidget(
+        buildTestApp(ghRepo, chatStorage: sharedStorage),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      await signIn(tester);
+
+      await tester.tap(find.text('Assistant'));
+      await tester.pump(const Duration(milliseconds: 80));
+
+      // Open history sheet before sending any chat -> should be empty (no static mock).
+      await tester.tap(find.byTooltip('Historique'));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('Feuilles jaunes sur les tomates'), findsNothing);
+      expect(find.text('Photopériode du basilic'), findsNothing);
+      expect(find.text('Aucune conversation passée'), findsOneWidget);
+      await tester.ensureVisible(find.text('Nouvelle conversation'));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(find.text('Nouvelle conversation'));
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // Send a question so it gets archived and persisted.
+      await tester.enterText(
+        find.byKey(const Key('chat_input_field')),
+        'État des tomates ?',
+      );
+      await tester.tap(find.byKey(const Key('chat_send_button')));
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // Reload into a brand new ChatRepository backed by the same storage.
+      final reloadedRepo = ChatRepository(storage: sharedStorage);
+      await reloadedRepo.loadHistory();
+      expect(reloadedRepo.history.length, 1);
+      expect(reloadedRepo.history.first.title, 'État des tomates ?');
+      expect(reloadedRepo.history.first.messages.length, greaterThanOrEqualTo(2));
+
+      await tester.pumpWidget(const SizedBox());
+      ghRepo.dispose();
     },
   );
 }

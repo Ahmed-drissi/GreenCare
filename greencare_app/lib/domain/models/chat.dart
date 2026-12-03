@@ -82,6 +82,27 @@ class ProposedWatering {
         seconds: seconds,
         state: next,
       );
+
+  Map<String, dynamic> toJson() => {
+        'zoneId': zoneId,
+        'zoneCode': zoneCode,
+        'seconds': seconds,
+        'state': state.name,
+      };
+
+  factory ProposedWatering.fromJson(Map<String, dynamic> json) {
+    final rawState = json['state']?.toString() ?? 'pending';
+    final state = ActionState.values.firstWhere(
+      (s) => s.name == rawState,
+      orElse: () => ActionState.pending,
+    );
+    return ProposedWatering(
+      zoneId: json['zoneId']?.toString() ?? 'zone_1',
+      zoneCode: json['zoneCode']?.toString() ?? 'A',
+      seconds: (json['seconds'] as num?)?.toInt() ?? 30,
+      state: state,
+    );
+  }
 }
 
 class ChatMessage {
@@ -121,6 +142,35 @@ class ChatMessage {
         activity: activity ?? this.activity,
         isStreaming: isStreaming ?? this.isStreaming,
       );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'author': author.name,
+        'text': text,
+        'sentAt': sentAt.millisecondsSinceEpoch,
+        if (action != null) 'action': action!.toJson(),
+        'viaVoice': viaVoice,
+      };
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    final rawAuthor = json['author']?.toString() ?? 'assistant';
+    final author =
+        rawAuthor == 'user' ? ChatAuthor.user : ChatAuthor.assistant;
+    final rawAction = json['action'];
+    final sentMs = (json['sentAt'] as num?)?.toInt();
+    return ChatMessage(
+      id: json['id']?.toString() ?? 'msg-0',
+      author: author,
+      text: json['text']?.toString() ?? '',
+      sentAt: sentMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(sentMs)
+          : DateTime.now(),
+      action: rawAction is Map<String, dynamic>
+          ? ProposedWatering.fromJson(rawAction)
+          : null,
+      viaVoice: json['viaVoice'] == true,
+    );
+  }
 }
 
 class Conversation {
@@ -135,4 +185,27 @@ class Conversation {
   final String title;
   final DateTime startedAt;
   final List<ChatMessage> messages;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'startedAt': startedAt.millisecondsSinceEpoch,
+        'messages': messages.map((m) => m.toJson()).toList(),
+      };
+
+  factory Conversation.fromJson(Map<String, dynamic> json) {
+    final startedMs = (json['startedAt'] as num?)?.toInt();
+    final rawMessages = json['messages'] as List<dynamic>? ?? const [];
+    return Conversation(
+      id: json['id']?.toString() ?? 'conv-0',
+      title: json['title']?.toString() ?? '',
+      startedAt: startedMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(startedMs)
+          : DateTime.now(),
+      messages: rawMessages
+          .whereType<Map<String, dynamic>>()
+          .map(ChatMessage.fromJson)
+          .toList(),
+    );
+  }
 }

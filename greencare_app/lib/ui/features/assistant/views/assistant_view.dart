@@ -74,101 +74,117 @@ class _AssistantViewState extends State<AssistantView> {
     AssistantViewModel vm,
     AppLocalizations l10n,
   ) {
+    vm.refreshHistory();
     return showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,
       builder: (ctx) {
-        final history = vm.history;
         final c = ctx.colors;
         final text = Theme.of(ctx).textTheme;
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(Gap.page, 0, Gap.page, Gap.xl),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+        return ListenableBuilder(
+          listenable: vm,
+          builder: (ctx, _) {
+            final history = vm.history;
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(Gap.page, 0, Gap.page, Gap.xl),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(child: Text(l10n.history, style: text.headlineSmall)),
-                  GhostButton(
-                    label: l10n.newConversation,
-                    icon: PhosphorIconsRegular.plus,
-                    onPressed: () {
-                      Navigator.of(ctx).pop();
-                      final lang =
-                          context.read<SettingsViewModel>().locale.languageCode;
-                      final userName =
-                          context.read<SessionViewModel>().user?.firstName ??
-                              'Yasmine';
-                      vm.startNewConversation(lang, userName);
-                    },
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(l10n.history, style: text.headlineSmall),
+                      ),
+                      GhostButton(
+                        label: l10n.newConversation,
+                        icon: PhosphorIconsRegular.plus,
+                        onPressed: () {
+                          Navigator.of(ctx).pop();
+                          final lang = context
+                              .read<SettingsViewModel>()
+                              .locale
+                              .languageCode;
+                          final userName =
+                              context.read<SessionViewModel>().user?.firstName ??
+                                  'Yasmine';
+                          vm.startNewConversation(lang, userName);
+                        },
+                      ),
+                    ],
                   ),
+                  const SizedBox(height: Gap.lg),
+                  if (history.isEmpty)
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: EmptyState(
+                          icon: PhosphorIconsRegular.chatCircleDots,
+                          title: l10n.noHistoryTitle,
+                          body: l10n.noHistoryBody,
+                        ),
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: history.length,
+                        separatorBuilder: (_, _) => const Divider(height: 1),
+                        itemBuilder: (_, i) {
+                          final conv = history[i];
+                          return Pressable(
+                            onTap: () {
+                              Navigator.of(ctx).pop();
+                              vm.openConversation(conv);
+                            },
+                            borderRadius: BorderRadius.circular(Radii.sm),
+                            semanticLabel: conv.title,
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: Gap.md),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    PhosphorIconsRegular.chatCircleDots,
+                                    size: 18,
+                                    color: c.accent,
+                                  ),
+                                  const SizedBox(width: Gap.md),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          conv.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: text.titleSmall,
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '${l10n.messagesCount(conv.messages.length)} · ${l10n.relative(conv.startedAt)}',
+                                          style: text.bodySmall,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Icon(
+                                    PhosphorIconsRegular.caretRight,
+                                    size: 16,
+                                    color: c.inkFaint,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
                 ],
               ),
-              const SizedBox(height: Gap.lg),
-              if (history.isEmpty)
-                EmptyState(
-                  icon: PhosphorIconsRegular.chatCircleDots,
-                  title: l10n.noHistoryTitle,
-                  body: l10n.noHistoryBody,
-                )
-              else
-                Flexible(
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: history.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (_, i) {
-                      final conv = history[i];
-                      return Pressable(
-                        onTap: () {
-                          Navigator.of(ctx).pop();
-                          vm.openConversation(conv);
-                        },
-                        borderRadius: BorderRadius.circular(Radii.sm),
-                        semanticLabel: conv.title,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: Gap.md),
-                          child: Row(
-                            children: [
-                              Icon(
-                                PhosphorIconsRegular.chatCircleDots,
-                                size: 18,
-                                color: c.accent,
-                              ),
-                              const SizedBox(width: Gap.md),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      conv.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: text.titleSmall,
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      '${l10n.messagesCount(conv.messages.length)} · ${l10n.relative(conv.startedAt)}',
-                                      style: text.bodySmall,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Icon(
-                                PhosphorIconsRegular.caretRight,
-                                size: 16,
-                                color: c.inkFaint,
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-            ],
-          ),
+            );
+          },
         );
       },
     );
