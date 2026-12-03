@@ -873,6 +873,9 @@ def test_local_llm_stream_generates_suggestions(client, monkeypatch: pytest.Monk
         raw = "".join(resp.iter_text())
 
     events = _parse_sse_events(raw)
+    types = [e["type"] for e in events]
+    assert "suggestions_loading" in types
+    assert types.index("suggestions_loading") < types.index("done")
     done_evt = events[-1]
     assert done_evt["type"] == "done"
     assert done_evt["suggestions"] == [

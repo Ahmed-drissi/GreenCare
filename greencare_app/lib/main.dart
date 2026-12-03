@@ -77,7 +77,20 @@ class _GreenCareAppState extends State<GreenCareApp> {
   late final GoRouter _router = createAppRouter(_sessionVm);
 
   @override
+  void initState() {
+    super.initState();
+    _sessionVm.addListener(_onSessionChanged);
+  }
+
+  void _onSessionChanged() {
+    if (!_sessionVm.isSignedIn) {
+      _assistantVm.clearForSignOut();
+    }
+  }
+
+  @override
   void dispose() {
+    _sessionVm.removeListener(_onSessionChanged);
     _router.dispose();
     _diagnosticVm.dispose();
     _assistantVm.dispose();

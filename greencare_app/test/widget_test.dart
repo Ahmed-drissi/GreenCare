@@ -9,6 +9,7 @@ import 'package:greencare/data/services/voice_service.dart';
 import 'package:greencare/main.dart';
 import 'package:greencare/ui/core/theme/app_theme.dart';
 import 'package:greencare/ui/core/widgets/markdown_text.dart';
+import 'package:greencare/ui/features/assistant/view_models/assistant_view_model.dart';
 
 class _FakeVoiceService implements VoiceService {
   String? spokenText;
@@ -409,8 +410,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 40));
       await tester.pump(const Duration(milliseconds: 350));
 
-      // Reload into a brand new ChatRepository backed by the same storage.
+      // Reload into a brand new ChatRepository backed by the same storage and account.
       final reloadedRepo = ChatRepository(storage: sharedStorage);
+      reloadedRepo.setAccount('exploitant@greencare.tn');
       await reloadedRepo.loadHistory();
       expect(reloadedRepo.history.length, 1);
       expect(reloadedRepo.history.first.title, 'État des tomates ?');
@@ -418,6 +420,55 @@ void main() {
       expect(reloadedRepo.history.first.suggestions, isNotEmpty);
 
       await tester.pumpWidget(const SizedBox());
+      ghRepo.dispose();
+    },
+  );
+
+  testWidgets(
+    'Assistant isolates persisted chat history and messages across accounts',
+    (WidgetTester tester) async {
+      final storage = InMemoryChatStorage();
+      final ghRepo = GreenhouseRepository(
+        connectDelay: const Duration(milliseconds: 10),
+        tick: const Duration(minutes: 5),
+      );
+      final connectFuture = ghRepo.connect();
+      await tester.pump(const Duration(milliseconds: 30));
+      await connectFuture;
+
+      final chatRepo = ChatRepository(
+        latency: const Duration(milliseconds: 10),
+        storage: storage,
+      );
+      final vm = AssistantViewModel(
+        chatRepository: chatRepo,
+        greenhouseRepository: ghRepo,
+        voiceService: _FakeVoiceService(),
+      );
+
+      // Account A sends a message -> archived under user_a.
+      vm.ensureSeeded('fr', 'Alice', accountKey: 'user_a');
+      await tester.pump(const Duration(milliseconds: 30));
+      final sendFuture = vm.sendQuestion('Question pour Alice', 'fr');
+      await tester.pump(const Duration(milliseconds: 50));
+      await sendFuture;
+      expect(vm.history.length, 1);
+      expect(vm.history.first.title, 'Question pour Alice');
+
+      // Switch to Account B -> active messages reset and Account A history disappears.
+      vm.ensureSeeded('fr', 'Bob', accountKey: 'user_b');
+      await tester.pump(const Duration(milliseconds: 30));
+      expect(vm.history, isEmpty);
+      expect(vm.messages.length, 1);
+      expect(vm.messages.first.text, contains('Bob'));
+
+      // Switch back to Account A -> Account A's persisted chat history is restored.
+      vm.ensureSeeded('fr', 'Alice', accountKey: 'user_a');
+      await tester.pump(const Duration(milliseconds: 30));
+      expect(vm.history.length, 1);
+      expect(vm.history.first.title, 'Question pour Alice');
+
+      vm.dispose();
       ghRepo.dispose();
     },
   );

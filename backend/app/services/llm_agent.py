@@ -1391,6 +1391,7 @@ def stream_chat_with_agronomist(
             yield {"type": "token", "delta": word}
 
     live_ctx = _build_context_snapshot(ds, zone_id)
+    yield {"type": "suggestions_loading"}
     suggestions = _generate_follow_up_suggestions(message, reply, live_ctx, cfg, mode)
 
     ds.append_chat_turn(

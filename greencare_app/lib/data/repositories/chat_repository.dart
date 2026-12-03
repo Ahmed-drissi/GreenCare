@@ -34,6 +34,10 @@ class ChatTokenEvent extends ChatStreamEvent {
   final String delta;
 }
 
+class ChatSuggestionsLoadingEvent extends ChatStreamEvent {
+  const ChatSuggestionsLoadingEvent();
+}
+
 class ChatDoneEvent extends ChatStreamEvent {
   const ChatDoneEvent({
     this.conversationId,
@@ -64,6 +68,7 @@ class ChatRepository {
   final BackendApiClient? _api;
   final ChatStorage _storage;
   String? _backendConversationId;
+  String _accountKey = 'default';
   int _seq = 0;
   bool _localLoaded = false;
   final List<Conversation> _history = [];
@@ -76,10 +81,19 @@ class ChatRepository {
     _backendConversationId = id;
   }
 
+  void setAccount(String accountKey) {
+    final nextKey = accountKey.trim().isEmpty ? 'default' : accountKey.trim();
+    if (_accountKey == nextKey) return;
+    _accountKey = nextKey;
+    _history.clear();
+    _localLoaded = false;
+    _backendConversationId = null;
+  }
+
   Future<void> loadHistory() async {
     if (!_localLoaded) {
       _localLoaded = true;
-      final raw = await _storage.readRaw();
+      final raw = await _storage.readRaw(namespace: _accountKey);
       if (raw != null && raw.trim().isNotEmpty) {
         try {
           final decoded = jsonDecode(raw);
@@ -212,7 +226,7 @@ class ChatRepository {
 
   Future<void> _persistHistory() async {
     final encoded = jsonEncode(_history.map((c) => c.toJson()).toList());
-    await _storage.writeRaw(encoded);
+    await _storage.writeRaw(encoded, namespace: _accountKey);
   }
 
   void archive(Conversation conversation) {
@@ -367,6 +381,8 @@ class ChatRepository {
                 yieldedMeaningful = true;
                 yield ChatTokenEvent(delta);
               }
+            case 'suggestions_loading':
+              yield const ChatSuggestionsLoadingEvent();
             case 'done':
               yieldedMeaningful = true;
               _backendConversationId = evt['conversation_id']?.toString();

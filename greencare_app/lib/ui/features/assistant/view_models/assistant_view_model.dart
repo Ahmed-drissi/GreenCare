@@ -31,6 +31,9 @@ class AssistantViewModel extends ChangeNotifier {
   List<String> _suggestions = const [];
   List<String> get suggestions => List.unmodifiable(_suggestions);
 
+  bool _isLoadingSuggestions = false;
+  bool get isLoadingSuggestions => _isLoadingSuggestions;
+
   bool _isThinking = false;
   bool get isThinking => _isThinking;
 
@@ -50,6 +53,8 @@ class AssistantViewModel extends ChangeNotifier {
   bool _disposed = false;
   bool _submittedCurrentSpeech = false;
   String? _seededLang;
+  String? _activeAccountKey;
+  String? get activeAccountKey => _activeAccountKey;
   StreamSubscription<ChatStreamEvent>? _streamSub;
 
   void clearVoiceError() {
@@ -58,14 +63,55 @@ class AssistantViewModel extends ChangeNotifier {
     _notify();
   }
 
-  void ensureSeeded(String lang, String userName) {
+  void ensureSeeded(
+    String lang,
+    String userName, {
+    String accountKey = 'default',
+  }) {
+    final normalizedKey = accountKey.trim().isEmpty ? 'default' : accountKey.trim();
+    if (_activeAccountKey != normalizedKey) {
+      _streamSub?.cancel();
+      unawaited(_voice.stopListening());
+      unawaited(_voice.stopSpeaking());
+      _chat.setAccount(normalizedKey);
+      _activeAccountKey = normalizedKey;
+      _seeded = false;
+      _seededLang = null;
+      _isThinking = false;
+      _isLoadingSuggestions = false;
+      _isListening = false;
+      _liveTranscript = '';
+      _voiceError = null;
+      _playingMessageId = null;
+      _suggestions = const [];
+      _messages.clear();
+    }
     if (_seeded && _seededLang == lang) return;
-    unawaited(refreshHistory());
+    unawaited(Future<void>.microtask(refreshHistory));
     if (!_seeded) {
       _resetToWelcome(lang, userName);
     }
     _seeded = true;
     _seededLang = lang;
+  }
+
+  void clearForSignOut() {
+    _streamSub?.cancel();
+    unawaited(_voice.stopListening());
+    unawaited(_voice.stopSpeaking());
+    _chat.setAccount('signed_out');
+    _activeAccountKey = null;
+    _seeded = false;
+    _seededLang = null;
+    _isThinking = false;
+    _isLoadingSuggestions = false;
+    _isListening = false;
+    _liveTranscript = '';
+    _voiceError = null;
+    _playingMessageId = null;
+    _suggestions = const [];
+    _messages.clear();
+    _notify();
   }
 
   Future<void> refreshHistory() async {
@@ -91,7 +137,7 @@ class AssistantViewModel extends ChangeNotifier {
               : "Hello $userName. I'm watching $ghName in real time. Ask me anything about your crops.",
         ),
       );
-    unawaited(_loadDynamicSuggestions(lang));
+    unawaited(Future<void>.microtask(() => _loadDynamicSuggestions(lang)));
   }
 
   Future<void> _loadDynamicSuggestions(
@@ -100,18 +146,30 @@ class AssistantViewModel extends ChangeNotifier {
     List<ChatMessage> messages = const [],
   }) async {
     final targetConvId = _conversationId;
-    final loaded = await _chat.fetchSuggestions(
-      gh: _greenhouse.greenhouse,
-      lang: lang,
-      conversationId: conversationId,
-      messages: messages,
-    );
-    if (_disposed || _conversationId != targetConvId || loaded.isEmpty) return;
-    _suggestions = loaded;
-    if (_messages.any((m) => m.author == ChatAuthor.user)) {
-      _archiveCurrent(_messages.first.text);
-    }
+    _isLoadingSuggestions = true;
     _notify();
+    try {
+      final loaded = await _chat.fetchSuggestions(
+        gh: _greenhouse.greenhouse,
+        lang: lang,
+        conversationId: conversationId,
+        messages: messages,
+      );
+      if (_disposed || _conversationId != targetConvId) return;
+      _isLoadingSuggestions = false;
+      if (loaded.isNotEmpty) {
+        _suggestions = loaded;
+        if (_messages.any((m) => m.author == ChatAuthor.user)) {
+          _archiveCurrent(_messages.first.text);
+        }
+      }
+      _notify();
+    } catch (_) {
+      if (!_disposed && _conversationId == targetConvId) {
+        _isLoadingSuggestions = false;
+        _notify();
+      }
+    }
   }
 
   Future<void> sendQuestion(
@@ -205,6 +263,7 @@ class AssistantViewModel extends ChangeNotifier {
       if (suggestions != null && suggestions.isNotEmpty) {
         _suggestions = List.of(suggestions);
       }
+      _isLoadingSuggestions = false;
       _isThinking = false;
       _archiveCurrent(trimmed);
       _notify();
@@ -339,6 +398,10 @@ class AssistantViewModel extends ChangeNotifier {
                 steps: updatedSteps,
               ),
             );
+            _notify();
+
+          case ChatSuggestionsLoadingEvent():
+            _isLoadingSuggestions = true;
             _notify();
 
           case ChatDoneEvent(
@@ -485,7 +548,7 @@ class AssistantViewModel extends ChangeNotifier {
   }
 
   /// Executes the inline proposed watering action (US #30).
-  bool confirmWateringAction(String messageId) {
+  bool confirmWateringAction(String messageId, {String lang = 'fr'}) {
     final index = _messages.indexWhere((m) => m.id == messageId);
     if (index == -1) return false;
     final msg = _messages[index];
@@ -500,10 +563,17 @@ class AssistantViewModel extends ChangeNotifier {
     );
     _archiveCurrent(_messages.first.text);
     _notify();
+    unawaited(
+      _loadDynamicSuggestions(
+        lang,
+        conversationId: _conversationId,
+        messages: _messages,
+      ),
+    );
     return true;
   }
 
-  void cancelWateringAction(String messageId) {
+  void cancelWateringAction(String messageId, {String lang = 'fr'}) {
     final index = _messages.indexWhere((m) => m.id == messageId);
     if (index == -1) return;
     final msg = _messages[index];
@@ -515,6 +585,13 @@ class AssistantViewModel extends ChangeNotifier {
     );
     _archiveCurrent(_messages.first.text);
     _notify();
+    unawaited(
+      _loadDynamicSuggestions(
+        lang,
+        conversationId: _conversationId,
+        messages: _messages,
+      ),
+    );
   }
 
   void startNewConversation(String lang, String userName) {
@@ -523,6 +600,7 @@ class AssistantViewModel extends ChangeNotifier {
     unawaited(_voice.stopSpeaking());
     _chat.setActiveBackendConversationId(null);
     _isThinking = false;
+    _isLoadingSuggestions = false;
     _isListening = false;
     _liveTranscript = '';
     _voiceError = null;
@@ -541,6 +619,7 @@ class AssistantViewModel extends ChangeNotifier {
     _chat.setActiveBackendConversationId(conv.id);
     _suggestions = List.of(conv.suggestions);
     _isThinking = false;
+    _isLoadingSuggestions = false;
     _isListening = false;
     _liveTranscript = '';
     _voiceError = null;
@@ -551,15 +630,13 @@ class AssistantViewModel extends ChangeNotifier {
       ..clear()
       ..addAll(conv.messages);
     _notify();
-    if (_suggestions.isEmpty) {
-      unawaited(
-        _loadDynamicSuggestions(
-          lang,
-          conversationId: conv.id,
-          messages: conv.messages,
-        ),
-      );
-    }
+    unawaited(
+      _loadDynamicSuggestions(
+        lang,
+        conversationId: conv.id,
+        messages: conv.messages,
+      ),
+    );
   }
 
   void _notify() {

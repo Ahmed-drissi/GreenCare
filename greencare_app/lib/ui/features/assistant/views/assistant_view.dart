@@ -37,8 +37,14 @@ class _AssistantViewState extends State<AssistantView> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final lang = context.read<SettingsViewModel>().locale.languageCode;
-    final userName = context.read<SessionViewModel>().user?.firstName ?? 'Yasmine';
-    context.read<AssistantViewModel>().ensureSeeded(lang, userName);
+    final user = context.read<SessionViewModel>().user;
+    final userName = user?.firstName ?? 'Yasmine';
+    final accountKey = user == null
+        ? 'default'
+        : (user.uid.isNotEmpty ? user.uid : user.email);
+    context
+        .read<AssistantViewModel>()
+        .ensureSeeded(lang, userName, accountKey: accountKey);
   }
 
   @override
@@ -202,7 +208,20 @@ class _AssistantViewState extends State<AssistantView> {
     final vm = context.watch<AssistantViewModel>();
     final gh = context.watch<GreenhouseViewModel>().greenhouse;
     final lang = context.watch<SettingsViewModel>().locale.languageCode;
-    final userName = context.watch<SessionViewModel>().user?.firstName ?? 'Yasmine';
+    final user = context.watch<SessionViewModel>().user;
+    final userName = user?.firstName ?? 'Yasmine';
+    final accountKey = user == null
+        ? 'default'
+        : (user.uid.isNotEmpty ? user.uid : user.email);
+    if (vm.activeAccountKey != accountKey) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          context
+              .read<AssistantViewModel>()
+              .ensureSeeded(lang, userName, accountKey: accountKey);
+        }
+      });
+    }
 
     final currentCount = vm.messages.length;
     final lastMsg = vm.messages.isNotEmpty ? vm.messages.last : null;
@@ -298,7 +317,7 @@ class _AssistantViewState extends State<AssistantView> {
                     isPlaying: vm.playingMessageId == msg.id,
                     onToggleSpeak: () => vm.toggleSpeak(msg.id, lang),
                     onConfirmAction: () {
-                      final ok = vm.confirmWateringAction(msg.id);
+                      final ok = vm.confirmWateringAction(msg.id, lang: lang);
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(
@@ -309,14 +328,59 @@ class _AssistantViewState extends State<AssistantView> {
                         ),
                       );
                     },
-                    onCancelAction: () => vm.cancelWateringAction(msg.id),
+                    onCancelAction: () =>
+                        vm.cancelWateringAction(msg.id, lang: lang),
                   );
                 },
               ),
             ),
 
-            // Model-generated follow-up suggestions strip
-            if (vm.suggestions.isNotEmpty)
+            // Model-generated follow-up suggestions strip / loading indicator
+            if (vm.isLoadingSuggestions)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Gap.page,
+                  vertical: Gap.xs,
+                ),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    key: const Key('suggestions_loading_indicator'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Gap.md,
+                      vertical: Gap.xs + 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.surfaceMuted,
+                      borderRadius: BorderRadius.circular(Radii.pill),
+                      border: Border.all(color: c.hairline),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        LiveDot(color: c.accent, size: 6),
+                        const SizedBox(width: Gap.xs + 2),
+                        Icon(
+                          PhosphorIconsRegular.sparkle,
+                          size: 13,
+                          color: c.accent,
+                        ),
+                        const SizedBox(width: Gap.xs + 2),
+                        Text(
+                          lang == 'fr'
+                              ? 'Génération des suggestions...'
+                              : 'Generating suggestions...',
+                          style: text.labelSmall!.copyWith(
+                            color: c.inkMuted,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              )
+            else if (vm.suggestions.isNotEmpty)
               SingleChildScrollView(
                 key: const Key('dynamic_suggestions_strip'),
                 scrollDirection: Axis.horizontal,
