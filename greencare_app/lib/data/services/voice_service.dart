@@ -1,5 +1,4 @@
 import 'package:flutter/services.dart';
-import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 /// Abstraction over on-device Speech-to-Text (STT) and Text-to-Speech (TTS).
@@ -24,13 +23,14 @@ abstract class VoiceService {
   Future<void> dispose();
 }
 
-/// On-device voice service backed by `speech_to_text` and `flutter_tts`.
+/// On-device voice service backed by `speech_to_text` and native platform TTS.
 class DeviceVoiceService implements VoiceService {
+  static const MethodChannel _ttsChannel = MethodChannel('com.greencare/tts');
+
   SpeechToText? _stt;
-  FlutterTts? _tts;
 
   bool _sttInitialized = false;
-  bool _ttsInitialized = false;
+  bool _ttsHandlerRegistered = false;
 
   void Function()? _activeSttDone;
   void Function(String message)? _activeSttError;
@@ -40,7 +40,6 @@ class DeviceVoiceService implements VoiceService {
   String _ttsLocale(String lang) => lang == 'fr' ? 'fr-FR' : 'en-US';
 
   SpeechToText _ensureStt() => _stt ??= SpeechToText();
-  FlutterTts _ensureTts() => _tts ??= FlutterTts();
 
   @override
   Future<bool> startListening({
@@ -129,6 +128,16 @@ class DeviceVoiceService implements VoiceService {
         .trim();
   }
 
+  void _ensureTtsHandler() {
+    if (_ttsHandlerRegistered) return;
+    _ttsChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onComplete') {
+        _completeActiveTts();
+      }
+    });
+    _ttsHandlerRegistered = true;
+  }
+
   void _completeActiveTts() {
     final cb = _activeTtsComplete;
     _activeTtsComplete = null;
@@ -148,21 +157,14 @@ class DeviceVoiceService implements VoiceService {
     }
 
     try {
-      final tts = _ensureTts();
-      if (!_ttsInitialized) {
-        tts.setCompletionHandler(_completeActiveTts);
-        tts.setCancelHandler(_completeActiveTts);
-        tts.setErrorHandler((_) => _completeActiveTts());
-        _ttsInitialized = true;
-      }
-
-      await tts.stop();
+      _ensureTtsHandler();
       _activeTtsComplete = onComplete;
-
-      await tts.setLanguage(_ttsLocale(lang));
-      await tts.setSpeechRate(0.5);
-      await tts.setPitch(1.0);
-      await tts.speak(clean);
+      await _ttsChannel.invokeMethod<void>('speak', {
+        'text': clean,
+        'locale': _ttsLocale(lang),
+        'rate': 1.0,
+        'pitch': 1.0,
+      });
     } on MissingPluginException {
       _completeActiveTts();
     } on PlatformException {
@@ -174,10 +176,7 @@ class DeviceVoiceService implements VoiceService {
   Future<void> stopSpeaking() async {
     _activeTtsComplete = null;
     try {
-      final tts = _tts;
-      if (tts != null) {
-        await tts.stop();
-      }
+      await _ttsChannel.invokeMethod<void>('stop');
     } on MissingPluginException {
       // Ignore in tests or unsupported environments.
     } on PlatformException {
