@@ -23,6 +23,12 @@ class Settings(BaseSettings):
     FIREBASE_DATABASE_URL: str = ""
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
+    LLM_PROVIDER: str = "auto"
+    LOCAL_LLM_BASE_URL: str = "http://localhost:1234/v1"
+    LOCAL_LLM_MODEL: str = "google/gemma-4-e4b"
+    LOCAL_LLM_API_KEY: str = "lm-studio"
+    LOCAL_LLM_TIMEOUT_SECONDS: float = 45.0
+    LOCAL_LLM_HISTORY_TURNS: int = 6
     WEATHER_API_KEY: str = ""
     GREENHOUSE_LAT: float = 35.8925
     GREENHOUSE_LON: float = 10.5809

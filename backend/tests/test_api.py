@@ -19,6 +19,7 @@ from app.tasks.telemetry_simulator import simulate_telemetry_step
 @pytest.fixture()
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DEMO_MODE", "true")
+    monkeypatch.setenv("LLM_PROVIDER", "fallback")
     get_settings.cache_clear()
     settings = get_settings()
     store = DataStore(settings=settings, local_store_path=tmp_path / "test_store.json")
@@ -407,3 +408,167 @@ def test_settings_loads_dotenv_and_firebase_token_auth(tmp_path: Path, monkeypat
     cleaned = _strip_secret_fields({"uid": "u1", "created_at": dt, "password_hash": "secret"})
     assert "password_hash" not in cleaned
     assert cleaned["created_at"] == int(dt.timestamp())
+
+
+def test_local_llm_plain_chat_and_history(client, monkeypatch: pytest.MonkeyPatch):
+    import httpx
+    from app.services import llm_agent
+
+    tc, _ = client
+    monkeypatch.setenv("LLM_PROVIDER", "local")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "google/gemma-4-e4b")
+    get_settings.cache_clear()
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    captured_payloads: list[dict] = []
+
+    def fake_post(url: str, json: dict, headers: dict, timeout: float):
+        captured_payloads.append(json)
+        idx = len(captured_payloads)
+        req = httpx.Request("POST", url)
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": f"<think>internal</think>Réponse locale #{idx}",
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(llm_agent.httpx, "post", fake_post)
+
+    r1 = tc.post(
+        "/api/v1/assistant/chat",
+        headers=headers,
+        json={"message": "Bonjour, comment va la zone 1 ?", "zone_id": "zone_1"},
+    )
+    assert r1.status_code == 200
+    body1 = r1.json()
+    assert body1["provider"] == "lm_studio (google/gemma-4-e4b)"
+    assert body1["reply"] == "Réponse locale #1"
+    conv_id = body1["conversation_id"]
+
+    r2 = tc.post(
+        "/api/v1/assistant/chat",
+        headers=headers,
+        json={
+            "message": "Et le réservoir ?",
+            "zone_id": "zone_1",
+            "conversation_id": conv_id,
+        },
+    )
+    assert r2.status_code == 200
+    assert r2.json()["reply"] == "Réponse locale #2"
+    second_messages = captured_payloads[1]["messages"]
+    assert {"role": "user", "content": "Bonjour, comment va la zone 1 ?"} in second_messages
+    assert {"role": "assistant", "content": "Réponse locale #1"} in second_messages
+
+
+def test_local_llm_tool_calling_triggers_pump(client, monkeypatch: pytest.MonkeyPatch):
+    import httpx
+    from app.services import llm_agent
+
+    tc, store = client
+    monkeypatch.setenv("LLM_PROVIDER", "local")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "google/gemma-4-e4b")
+    get_settings.cache_clear()
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    call_count = 0
+
+    def fake_post(url: str, json: dict, headers: dict, timeout: float):
+        nonlocal call_count
+        call_count += 1
+        req = httpx.Request("POST", url)
+        if call_count == 1:
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [
+                                    {
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "trigger_irrigation",
+                                            "arguments": '{"zone_id": "zone_2", "duration_seconds": 20}',
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "Irrigation démarrée pour 20s sur la zone 2.",
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(llm_agent.httpx, "post", fake_post)
+
+    resp = tc.post(
+        "/api/v1/assistant/chat",
+        headers=headers,
+        json={"message": "Lance l'arrosage sur la zone 2", "zone_id": "zone_2"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert call_count == 2
+    assert body["provider"] == "lm_studio (google/gemma-4-e4b)"
+    assert body["tool_calls"][0]["executed"] is True
+    assert body["action_suggested"]["type"] == "IRRIGATION_TRIGGERED"
+    assert store.get_actuators("zone_2")["pump"]["state"] is True
+    assert store.get_actuators("zone_2")["pump"]["auto_cutoff_sec"] == 20
+
+
+def test_local_llm_unreachable_falls_back_gracefully(client, monkeypatch: pytest.MonkeyPatch):
+    import httpx
+    from app.services import llm_agent
+
+    tc, _ = client
+    monkeypatch.setenv("LLM_PROVIDER", "local")
+    get_settings.cache_clear()
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    def fake_post(url: str, json: dict, headers: dict, timeout: float):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(llm_agent.httpx, "post", fake_post)
+
+    resp = tc.post(
+        "/api/v1/assistant/chat",
+        headers=headers,
+        json={"message": "Quel est l'état de la serre ?", "zone_id": "zone_1"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["provider"] == "local_agronomist"
+    assert body["reply"]

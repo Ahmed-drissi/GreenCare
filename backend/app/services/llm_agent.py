@@ -1,12 +1,15 @@
-"""Agronomist LLM Agent using google-genai with RTDB actuator tool calling."""
+"""Agronomist LLM Agent supporting LM Studio (local), google-genai, and rule fallback."""
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 import uuid
 from typing import Any
+
+import httpx
 
 from app.core.config import Settings, get_settings
 from app.core.firebase import DataStore, get_datastore
@@ -18,8 +21,24 @@ except Exception:  # pragma: no cover
     genai = None
     genai_types = None
 
+logger = logging.getLogger(__name__)
 
 VALID_ACTUATORS = {"pump", "roof_hatch", "ventilation", "led_lights"}
+
+ANOMALY_GUIDANCE: dict[str, str] = {
+    "Tomato_blight_leaf": "Fungal blight: remove affected leaves, avoid overhead watering, increase ventilation to lower humidity.",
+    "Tomato_bacterial_wilt": "Bacterial wilt: isolate affected plants, avoid waterlogging, sanitize tools to prevent spread.",
+    "Tomato_Brown_Spots": "Fungal/bacterial leaf spot: keep foliage dry, improve air circulation, apply copper-based treatment if spreading.",
+    "Tomato_leaf_mosaic_virus": "Viral infection: isolate infected plants, disinfect hands/tools, control insect vectors.",
+    "Tomato_leaf_yellow_virus": "Yellow leaf curl virus: control whitefly vectors, remove severely symptomatic plants, avoid stress.",
+    "Corn_Gray_leaf_spot": "Fungal gray leaf spot: increase ventilation, avoid late-day irrigation, remove severely affected lower leaves.",
+    "Corn_Mildew": "Downy mildew: reduce relative humidity via ventilation, avoid wetting foliage.",
+    "Corn_rust_leaf": "Common rust: lower leaf wetness duration, ensure strong airflow and balanced nutrition.",
+    "Corn_leaf_blight": "Leaf blight: avoid excess canopy moisture, improve airflow, remove heavily blighted tissue.",
+    "Cassava_Bacterial_Blight": "Bacterial blight: remove infected shoots, reduce humidity/splashing water, sanitize tools.",
+    "Cassava_Mosaic": "Cassava mosaic virus: rogue infected plants if severe and control whitefly vectors.",
+    "Cassava_Root_Rot": "Root rot risk: halt or reduce irrigation immediately and check drainage.",
+}
 
 
 def trigger_irrigation(
@@ -107,12 +126,21 @@ def _build_context_snapshot(store: DataStore, zone_id: str) -> dict[str, Any]:
         for aid, a in store.get_active_anomalies().items()
         if a.get("zone_id") == zone_id and not a.get("acknowledged", False)
     ]
-    return {
+    snapshot: dict[str, Any] = {
         "zone": zone_meta,
         "live_telemetry": live,
         "actuators": actuators,
         "active_anomalies": anomalies,
     }
+    if anomalies:
+        guidance = {
+            a["anomaly_type"]: ANOMALY_GUIDANCE[a["anomaly_type"]]
+            for a in anomalies
+            if a.get("anomaly_type") in ANOMALY_GUIDANCE
+        }
+        if guidance:
+            snapshot["disease_guidance"] = guidance
+    return snapshot
 
 
 def _is_french(text: str) -> bool:
@@ -251,6 +279,383 @@ def _run_fallback_agronomist(
     return reply, tool_calls, action_suggested
 
 
+def _build_system_instruction(ctx: dict[str, Any]) -> str:
+    """Build the system instruction with live greenhouse context."""
+    return (
+        "You are GreenCare AI Agronomist. Reply concisely in the user's language (French or English). "
+        "Use the live greenhouse telemetry below. Only call trigger_irrigation when the user asks to irrigate "
+        "or explicitly confirms watering, and never exceed 90s.\n"
+        f"LIVE CONTEXT:\n{json.dumps(ctx, ensure_ascii=False)}"
+    )
+
+
+def _get_recent_history_messages(
+    store: DataStore,
+    conv_id: str | None,
+    user_id: str,
+    max_turns: int,
+) -> list[dict[str, str]]:
+    """Return the most recent user/assistant turns as OpenAI-style chat messages."""
+    if not conv_id or max_turns <= 0:
+        return []
+    conv = store.get_conversation(conv_id, user_id)
+    if not conv:
+        return []
+    messages: list[dict[str, str]] = []
+    for item in conv.get("messages", []):
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        sender = str(item.get("sender") or "").upper()
+        role = "user" if sender == "USER" else "assistant" if sender == "ASSISTANT" else None
+        if role:
+            messages.append({"role": role, "content": text})
+    return messages[-(max_turns * 2) :]
+
+
+def _coerce_bool(value: Any, default: bool = False) -> bool:
+    """Coerce tool argument booleans safely, including string representations."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "1", "yes", "on"}:
+            return True
+        if lowered in {"false", "0", "no", "off"}:
+            return False
+        return default
+    if value is None:
+        return default
+    return bool(value)
+
+
+def _execute_tool_call(
+    ds: DataStore,
+    zone_id: str,
+    name: str,
+    args: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Execute a validated greenhouse actuator tool call and return its result + action payload."""
+    target_zone = str(args.get("zone_id") or zone_id)
+    if name == "trigger_irrigation":
+        try:
+            duration = int(args.get("duration_seconds", 30))
+        except (TypeError, ValueError):
+            duration = 30
+        res = trigger_irrigation(ds, zone_id=target_zone, duration_seconds=duration)
+        action = (
+            {
+                "type": "IRRIGATION_TRIGGERED",
+                "zone_id": res["zone_id"],
+                "duration_seconds": res["duration_seconds"],
+            }
+            if res.get("executed")
+            else None
+        )
+        return res, action
+
+    if name == "set_actuator_state":
+        actuator = str(args.get("actuator") or "ventilation")
+        state = _coerce_bool(args.get("state"), default=False)
+        res = set_actuator_state(ds, zone_id=target_zone, actuator=actuator, state=state)
+        action = (
+            {
+                "type": "ACTUATOR_UPDATED",
+                "zone_id": res["zone_id"],
+                "actuator": res["actuator"],
+                "state": res["state"],
+            }
+            if res.get("executed")
+            else None
+        )
+        return res, action
+
+    return {"executed": False, "error": f"Unknown tool '{name}'"}, None
+
+
+def _strip_thinking_tags(text: str) -> str:
+    """Remove <think>...</think> reasoning blocks emitted by some local models."""
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+
+
+def _summarize_tool_results(tool_results: list[dict[str, Any]], fr: bool) -> str:
+    """Synthesize a concise confirmation message when tools ran without a follow-up LLM text."""
+    parts: list[str] = []
+    for res in tool_results:
+        if res.get("executed"):
+            tool_name = res.get("tool")
+            z_id = res.get("zone_id", "")
+            if tool_name == "trigger_irrigation":
+                sec = res.get("duration_seconds", 30)
+                parts.append(
+                    f"Irrigation lancée sur {z_id} pendant {sec}s."
+                    if fr
+                    else f"Irrigation triggered on {z_id} for {sec}s."
+                )
+            elif tool_name == "set_actuator_state":
+                act = res.get("actuator", "actuator")
+                state_txt = ("activé" if res.get("state") else "désactivé") if fr else ("ON" if res.get("state") else "OFF")
+                parts.append(f"{act} {state_txt} ({z_id}).")
+        elif res.get("error"):
+            parts.append(str(res["error"]))
+    return " ".join(parts).strip()
+
+
+def _openai_tool_schemas() -> list[dict[str, Any]]:
+    """OpenAI-compatible tool declarations for LM Studio."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "trigger_irrigation",
+                "description": "Activate the greenhouse water pump for a specific zone with safety auto-cutoff.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "zone_id": {"type": "string", "description": "Target zone ID e.g. zone_1"},
+                        "duration_seconds": {"type": "integer", "description": "Pump duration in seconds (5-90)"},
+                    },
+                    "required": ["zone_id", "duration_seconds"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "set_actuator_state",
+                "description": "Toggle roof_hatch, ventilation, led_lights, or pump for a greenhouse zone.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "zone_id": {"type": "string"},
+                        "actuator": {"type": "string", "enum": ["roof_hatch", "ventilation", "led_lights", "pump"]},
+                        "state": {"type": "boolean"},
+                    },
+                    "required": ["zone_id", "actuator", "state"],
+                },
+            },
+        },
+    ]
+
+
+def _run_local_agronomist(
+    message: str,
+    zone_id: str,
+    ctx: dict[str, Any],
+    history: list[dict[str, str]],
+    ds: DataStore,
+    cfg: Settings,
+) -> tuple[str, list[dict[str, Any]], dict[str, Any] | None, str | None]:
+    """Query a local OpenAI-compatible LM Studio server with optional tool calling."""
+    base_url = cfg.LOCAL_LLM_BASE_URL.strip().rstrip("/")
+    if not base_url:
+        return "", [], None, None
+
+    url = f"{base_url}/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if cfg.LOCAL_LLM_API_KEY.strip():
+        headers["Authorization"] = f"Bearer {cfg.LOCAL_LLM_API_KEY.strip()}"
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": _build_system_instruction(ctx)},
+        *history,
+        {"role": "user", "content": message},
+    ]
+    payload: dict[str, Any] = {
+        "model": cfg.LOCAL_LLM_MODEL,
+        "messages": messages,
+        "temperature": 0.3,
+        "tools": _openai_tool_schemas(),
+        "tool_choice": "auto",
+    }
+
+    try:
+        resp = httpx.post(url, json=payload, headers=headers, timeout=cfg.LOCAL_LLM_TIMEOUT_SECONDS)
+        if resp.status_code == 400:
+            # Some GGUF chat templates reject OpenAI tool schemas; retry plain chat.
+            plain_payload = {
+                "model": cfg.LOCAL_LLM_MODEL,
+                "messages": messages,
+                "temperature": 0.3,
+            }
+            resp = httpx.post(url, json=plain_payload, headers=headers, timeout=cfg.LOCAL_LLM_TIMEOUT_SECONDS)
+        resp.raise_for_status()
+        data = resp.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Local LLM request failed: %s", exc)
+        return "", [], None, None
+
+    choices = data.get("choices") or []
+    if not choices:
+        return "", [], None, None
+
+    assistant_msg = choices[0].get("message") or {}
+    raw_tool_calls = assistant_msg.get("tool_calls") or []
+    provider = f"lm_studio ({cfg.LOCAL_LLM_MODEL})"
+
+    if raw_tool_calls:
+        tool_results: list[dict[str, Any]] = []
+        executed_raw_calls: list[dict[str, Any]] = []
+        action_suggested: dict[str, Any] | None = None
+
+        for tc in raw_tool_calls:
+            fn = tc.get("function") or {}
+            fn_name = str(fn.get("name") or "")
+            raw_args = fn.get("arguments")
+            if isinstance(raw_args, dict):
+                args = raw_args
+            elif isinstance(raw_args, str):
+                try:
+                    parsed = json.loads(raw_args)
+                    args = parsed if isinstance(parsed, dict) else {}
+                except ValueError:
+                    logger.warning("Skipping malformed tool call arguments for %s", fn_name)
+                    continue
+            elif raw_args is None:
+                args = {}
+            else:
+                continue
+
+            res, action = _execute_tool_call(ds, zone_id, fn_name, args)
+            tool_results.append(res)
+            executed_raw_calls.append(tc)
+            if action is not None:
+                action_suggested = action
+
+        if executed_raw_calls:
+            followup_messages: list[dict[str, Any]] = [
+                *messages,
+                {
+                    "role": "assistant",
+                    "content": assistant_msg.get("content") or "",
+                    "tool_calls": executed_raw_calls,
+                },
+            ]
+            for idx, (tc, res) in enumerate(zip(executed_raw_calls, tool_results)):
+                followup_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": str(tc.get("id") or f"call_{idx}"),
+                        "content": json.dumps(res, ensure_ascii=False),
+                    }
+                )
+            followup_messages.append(
+                {
+                    "role": "user",
+                    "content": "Summarize the executed tool results concisely for the user.",
+                }
+            )
+            reply = ""
+            try:
+                followup_resp = httpx.post(
+                    url,
+                    json={
+                        "model": cfg.LOCAL_LLM_MODEL,
+                        "messages": followup_messages,
+                        "temperature": 0.3,
+                    },
+                    headers=headers,
+                    timeout=cfg.LOCAL_LLM_TIMEOUT_SECONDS,
+                )
+                followup_resp.raise_for_status()
+                followup_data = followup_resp.json()
+                followup_choices = followup_data.get("choices") or []
+                if followup_choices:
+                    raw_text = (followup_choices[0].get("message") or {}).get("content") or ""
+                    reply = _strip_thinking_tags(str(raw_text))
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning("Local LLM tool follow-up failed: %s", exc)
+
+            if not reply:
+                reply = _summarize_tool_results(tool_results, fr=_is_french(message))
+            return reply, tool_results, action_suggested, provider
+
+    reply = _strip_thinking_tags(str(assistant_msg.get("content") or ""))
+    if not reply:
+        return "", [], None, None
+    return reply, [], None, provider
+
+
+def _run_gemini_agronomist(
+    message: str,
+    zone_id: str,
+    ctx: dict[str, Any],
+    ds: DataStore,
+    cfg: Settings,
+) -> tuple[str, list[dict[str, Any]], dict[str, Any] | None, str | None]:
+    """Query Google Gemini API with native actuator function calling."""
+    if not cfg.GEMINI_API_KEY or genai is None or genai_types is None:
+        return "", [], None, None
+
+    try:
+        client = genai.Client(api_key=cfg.GEMINI_API_KEY)
+        irrigation_decl = genai_types.FunctionDeclaration(
+            name="trigger_irrigation",
+            description="Activate the greenhouse water pump for a specific zone with safety auto-cutoff.",
+            parameters=genai_types.Schema(
+                type=genai_types.Type.OBJECT,
+                properties={
+                    "zone_id": genai_types.Schema(type=genai_types.Type.STRING, description="Target zone ID e.g. zone_1"),
+                    "duration_seconds": genai_types.Schema(type=genai_types.Type.INTEGER, description="Pump duration in seconds (5-90)"),
+                },
+                required=["zone_id", "duration_seconds"],
+            ),
+        )
+        actuator_decl = genai_types.FunctionDeclaration(
+            name="set_actuator_state",
+            description="Toggle roof_hatch, ventilation, or led_lights for a greenhouse zone.",
+            parameters=genai_types.Schema(
+                type=genai_types.Type.OBJECT,
+                properties={
+                    "zone_id": genai_types.Schema(type=genai_types.Type.STRING),
+                    "actuator": genai_types.Schema(type=genai_types.Type.STRING, enum=["roof_hatch", "ventilation", "led_lights", "pump"]),
+                    "state": genai_types.Schema(type=genai_types.Type.BOOLEAN),
+                },
+                required=["zone_id", "actuator", "state"],
+            ),
+        )
+        system_instruction = _build_system_instruction(ctx)
+        config = genai_types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            tools=[genai_types.Tool(function_declarations=[irrigation_decl, actuator_decl])],
+            temperature=0.3,
+        )
+        response = client.models.generate_content(
+            model=cfg.GEMINI_MODEL,
+            contents=message,
+            config=config,
+        )
+
+        function_calls = getattr(response, "function_calls", None) or []
+        tool_calls: list[dict[str, Any]] = []
+        action_suggested: dict[str, Any] | None = None
+        if function_calls:
+            for fc in function_calls:
+                args = dict(fc.args or {})
+                res, action = _execute_tool_call(ds, zone_id, str(fc.name), args)
+                tool_calls.append(res)
+                if action is not None:
+                    action_suggested = action
+            followup = client.models.generate_content(
+                model=cfg.GEMINI_MODEL,
+                contents=(
+                    f"User said: {message}\n"
+                    f"Tool execution results: {json.dumps(tool_calls)}\n"
+                    "Write a concise final confirmation reply for the user."
+                ),
+                config=genai_types.GenerateContentConfig(system_instruction=system_instruction),
+            )
+            reply = (followup.text or "").strip() or _summarize_tool_results(tool_calls, fr=_is_french(message))
+        else:
+            reply = (response.text or "").strip()
+
+        if reply:
+            return reply, tool_calls, action_suggested, f"gemini ({cfg.GEMINI_MODEL})"
+    except Exception as exc:
+        logger.warning("Gemini request failed: %s", exc)
+    return "", [], None, None
+
+
 def chat_with_agronomist(
     message: str,
     user_id: str,
@@ -264,108 +669,31 @@ def chat_with_agronomist(
     cfg = settings or get_settings()
     conv_id = conversation_id or f"conv_{uuid.uuid4().hex[:10]}"
     ctx = _build_context_snapshot(ds, zone_id)
+    history = _get_recent_history_messages(ds, conversation_id, user_id, cfg.LOCAL_LLM_HISTORY_TURNS)
 
     reply = ""
     tool_calls: list[dict[str, Any]] = []
     action_suggested: dict[str, Any] | None = None
     provider = "local_agronomist"
 
-    if cfg.GEMINI_API_KEY and genai is not None and genai_types is not None:
-        try:
-            client = genai.Client(api_key=cfg.GEMINI_API_KEY)
-            irrigation_decl = genai_types.FunctionDeclaration(
-                name="trigger_irrigation",
-                description="Activate the greenhouse water pump for a specific zone with safety auto-cutoff.",
-                parameters=genai_types.Schema(
-                    type=genai_types.Type.OBJECT,
-                    properties={
-                        "zone_id": genai_types.Schema(type=genai_types.Type.STRING, description="Target zone ID e.g. zone_1"),
-                        "duration_seconds": genai_types.Schema(type=genai_types.Type.INTEGER, description="Pump duration in seconds (5-90)"),
-                    },
-                    required=["zone_id", "duration_seconds"],
-                ),
-            )
-            actuator_decl = genai_types.FunctionDeclaration(
-                name="set_actuator_state",
-                description="Toggle roof_hatch, ventilation, or led_lights for a greenhouse zone.",
-                parameters=genai_types.Schema(
-                    type=genai_types.Type.OBJECT,
-                    properties={
-                        "zone_id": genai_types.Schema(type=genai_types.Type.STRING),
-                        "actuator": genai_types.Schema(type=genai_types.Type.STRING, enum=["roof_hatch", "ventilation", "led_lights", "pump"]),
-                        "state": genai_types.Schema(type=genai_types.Type.BOOLEAN),
-                    },
-                    required=["zone_id", "actuator", "state"],
-                ),
-            )
-            system_instruction = (
-                "You are GreenCare AI Agronomist. Reply concisely in the user's language (French or English). "
-                "Use the live greenhouse telemetry below. Only call trigger_irrigation when the user asks to irrigate "
-                "or explicitly confirms watering, and never exceed 90s.\n"
-                f"LIVE CONTEXT:\n{json.dumps(ctx, ensure_ascii=False)}"
-            )
-            config = genai_types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                tools=[genai_types.Tool(function_declarations=[irrigation_decl, actuator_decl])],
-                temperature=0.3,
-            )
-            response = client.models.generate_content(
-                model=cfg.GEMINI_MODEL,
-                contents=message,
-                config=config,
-            )
-
-            function_calls = getattr(response, "function_calls", None) or []
-            if function_calls:
-                tool_results: list[dict[str, Any]] = []
-                for fc in function_calls:
-                    args = dict(fc.args or {})
-                    if fc.name == "trigger_irrigation":
-                        res = trigger_irrigation(
-                            ds,
-                            zone_id=str(args.get("zone_id", zone_id)),
-                            duration_seconds=int(args.get("duration_seconds", 30)),
-                        )
-                        tool_results.append(res)
-                        if res.get("executed"):
-                            action_suggested = {
-                                "type": "IRRIGATION_TRIGGERED",
-                                "zone_id": res["zone_id"],
-                                "duration_seconds": res["duration_seconds"],
-                            }
-                    elif fc.name == "set_actuator_state":
-                        res = set_actuator_state(
-                            ds,
-                            zone_id=str(args.get("zone_id", zone_id)),
-                            actuator=str(args.get("actuator", "ventilation")),
-                            state=bool(args.get("state", False)),
-                        )
-                        tool_results.append(res)
-                        if res.get("executed"):
-                            action_suggested = {
-                                "type": "ACTUATOR_UPDATED",
-                                "zone_id": res["zone_id"],
-                                "actuator": res["actuator"],
-                                "state": res["state"],
-                            }
-                tool_calls = tool_results
-                followup = client.models.generate_content(
-                    model=cfg.GEMINI_MODEL,
-                    contents=(
-                        f"User said: {message}\n"
-                        f"Tool execution results: {json.dumps(tool_results)}\n"
-                        "Write a concise final confirmation reply for the user."
-                    ),
-                    config=genai_types.GenerateContentConfig(system_instruction=system_instruction),
-                )
-                reply = (followup.text or "").strip()
-            else:
-                reply = (response.text or "").strip()
-
-            if reply:
-                provider = f"gemini ({cfg.GEMINI_MODEL})"
-        except Exception:
-            reply = ""
+    mode = cfg.LLM_PROVIDER.lower().strip()
+    if mode == "local":
+        reply, tool_calls, action_suggested, p = _run_local_agronomist(message, zone_id, ctx, history, ds, cfg)
+        if p:
+            provider = p
+    elif mode == "gemini":
+        reply, tool_calls, action_suggested, p = _run_gemini_agronomist(message, zone_id, ctx, ds, cfg)
+        if p:
+            provider = p
+    elif mode == "auto":
+        if cfg.LOCAL_LLM_BASE_URL.strip():
+            reply, tool_calls, action_suggested, p = _run_local_agronomist(message, zone_id, ctx, history, ds, cfg)
+            if p:
+                provider = p
+        if not reply and cfg.GEMINI_API_KEY.strip():
+            reply, tool_calls, action_suggested, p = _run_gemini_agronomist(message, zone_id, ctx, ds, cfg)
+            if p:
+                provider = p
 
     if not reply:
         reply, tool_calls, action_suggested = _run_fallback_agronomist(message, zone_id, ctx, ds)

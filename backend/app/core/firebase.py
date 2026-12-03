@@ -831,6 +831,19 @@ class DataStore:
             self._persist_local()
             return copy.deepcopy(conv)
 
+    def get_conversation(self, conv_id: str, user_id: str) -> dict[str, Any] | None:
+        if self._firebase_ready:
+            snap = self._fs_client.collection("chat_conversations").document(conv_id).get()
+            if not snap.exists:
+                return None
+            doc = snap.to_dict() or {}
+            return doc if doc.get("user_id") == user_id else None
+        with self._lock:
+            conv = self._state["firestore"]["chat_conversations"].get(conv_id)
+            if not conv or conv.get("user_id") != user_id:
+                return None
+            return copy.deepcopy(conv)
+
     def list_conversations(self, user_id: str) -> list[dict[str, Any]]:
         if self._firebase_ready:
             docs = [
