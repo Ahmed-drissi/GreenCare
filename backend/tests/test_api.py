@@ -425,9 +425,24 @@ def test_local_llm_plain_chat_and_history(client, monkeypatch: pytest.MonkeyPatc
     captured_payloads: list[dict] = []
 
     def fake_post(url: str, json: dict, headers: dict, timeout: float):
+        req = httpx.Request("POST", url)
+        if json.get("max_tokens") == 120:
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": '["Arroser zone B ?", "Vérifier réservoir ?", "Comparer les zones"]',
+                            }
+                        }
+                    ]
+                },
+            )
         captured_payloads.append(json)
         idx = len(captured_payloads)
-        req = httpx.Request("POST", url)
         return httpx.Response(
             200,
             request=req,
@@ -488,8 +503,14 @@ def test_local_llm_tool_calling_triggers_pump(client, monkeypatch: pytest.Monkey
 
     def fake_post(url: str, json: dict, headers: dict, timeout: float):
         nonlocal call_count
-        call_count += 1
         req = httpx.Request("POST", url)
+        if json.get("max_tokens") == 120:
+            return httpx.Response(
+                200,
+                request=req,
+                json={"choices": [{"message": {"role": "assistant", "content": '["Stopper la pompe ?"]'}}]},
+            )
+        call_count += 1
         if call_count == 1:
             return httpx.Response(
                 200,
@@ -791,3 +812,71 @@ def test_datastore_falls_back_to_local_on_firestore_quota_error(tmp_path: Path, 
     store = fb_mod.DataStore(settings=fb_settings, local_store_path=tmp_path / "fallback.json")
     assert store.mode == "local_simulator"
     assert len(store.list_zones()) == 4
+
+
+def test_local_llm_stream_generates_suggestions(client, monkeypatch: pytest.MonkeyPatch):
+    import json
+    from contextlib import contextmanager
+
+    import httpx
+    from app.services import llm_agent
+
+    tc, _ = client
+    monkeypatch.setenv("LLM_PROVIDER", "local")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "google/gemma-4-e4b")
+    get_settings.cache_clear()
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    class _FakeStreamResp:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_lines(self):
+            yield f"data: {json.dumps({'choices': [{'delta': {'content': 'Zone B est sèche.'}}]})}"
+            yield "data: [DONE]"
+
+    @contextmanager
+    def fake_stream(method: str, url: str, json: dict, headers: dict, timeout: float):
+        yield _FakeStreamResp()
+
+    def fake_post(url: str, json: dict, headers: dict, timeout: float):
+        req = httpx.Request("POST", url)
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": '```json\n["Arroser Zone B 30s ?", "Vérifier le réservoir", "État de Zone A"]\n```',
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(llm_agent.httpx, "stream", fake_stream)
+    monkeypatch.setattr(llm_agent.httpx, "post", fake_post)
+
+    with tc.stream(
+        "POST",
+        "/api/v1/assistant/chat/stream",
+        headers=headers,
+        json={"message": "Comment va la serre ?"},
+    ) as resp:
+        assert resp.status_code == 200
+        raw = "".join(resp.iter_text())
+
+    events = _parse_sse_events(raw)
+    done_evt = events[-1]
+    assert done_evt["type"] == "done"
+    assert done_evt["suggestions"] == [
+        "Arroser Zone B 30s ?",
+        "Vérifier le réservoir",
+        "État de Zone A",
+    ]

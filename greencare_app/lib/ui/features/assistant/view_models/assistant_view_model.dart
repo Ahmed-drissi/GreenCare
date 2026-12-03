@@ -28,6 +28,9 @@ class AssistantViewModel extends ChangeNotifier {
 
   List<Conversation> get history => _chat.history;
 
+  List<String> _suggestions = const [];
+  List<String> get suggestions => List.unmodifiable(_suggestions);
+
   bool _isThinking = false;
   bool get isThinking => _isThinking;
 
@@ -75,6 +78,7 @@ class AssistantViewModel extends ChangeNotifier {
     final fr = lang == 'fr';
     _conversationId = 'conv-${DateTime.now().millisecondsSinceEpoch}';
     _startedAt = DateTime.now();
+    _suggestions = const [];
     _messages
       ..clear()
       ..add(
@@ -143,7 +147,11 @@ class AssistantViewModel extends ChangeNotifier {
     await _streamSub?.cancel();
     final completer = Completer<void>();
 
-    void finishStream({String? fallbackText, ProposedWatering? action}) {
+    void finishStream({
+      String? fallbackText,
+      ProposedWatering? action,
+      List<String>? suggestions,
+    }) {
       final idx = _messages.indexWhere((m) => m.id == assistantId);
       if (idx != -1) {
         final current = _messages[idx];
@@ -172,6 +180,9 @@ class AssistantViewModel extends ChangeNotifier {
             isStreaming: false,
           ),
         );
+      }
+      if (suggestions != null && suggestions.isNotEmpty) {
+        _suggestions = List.of(suggestions);
       }
       _isThinking = false;
       _archiveCurrent(trimmed);
@@ -309,11 +320,20 @@ class AssistantViewModel extends ChangeNotifier {
             );
             _notify();
 
-          case ChatDoneEvent(:final conversationId, :final reply, :final action):
+          case ChatDoneEvent(
+              :final conversationId,
+              :final reply,
+              :final action,
+              :final suggestions,
+            ):
             if (conversationId != null && conversationId.isNotEmpty) {
               _conversationId = conversationId;
             }
-            finishStream(fallbackText: reply, action: action);
+            finishStream(
+              fallbackText: reply,
+              action: action,
+              suggestions: suggestions,
+            );
         }
       },
       onError: (_) {
@@ -497,6 +517,7 @@ class AssistantViewModel extends ChangeNotifier {
     unawaited(_voice.stopListening());
     unawaited(_voice.stopSpeaking());
     _chat.setActiveBackendConversationId(conv.id);
+    _suggestions = const [];
     _isThinking = false;
     _isListening = false;
     _liveTranscript = '';

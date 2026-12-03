@@ -311,31 +311,29 @@ class _AssistantViewState extends State<AssistantView> {
               ),
             ),
 
-            // Tactile suggestions strip
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(
-                horizontal: Gap.page,
-                vertical: Gap.xs,
-              ),
-              child: Row(
-                children: [
-                  for (final s in [
-                    l10n.suggestion1,
-                    l10n.suggestion2,
-                    l10n.suggestion3,
-                  ]) ...[
-                    TactileChoicePill(
-                      label: s,
-                      dense: true,
-                      icon: PhosphorIconsRegular.sparkle,
-                      onTap: vm.isThinking ? null : () => _send(s),
-                    ),
-                    const SizedBox(width: Gap.sm),
+            // Model-generated follow-up suggestions strip
+            if (vm.suggestions.isNotEmpty)
+              SingleChildScrollView(
+                key: const Key('dynamic_suggestions_strip'),
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Gap.page,
+                  vertical: Gap.xs,
+                ),
+                child: Row(
+                  children: [
+                    for (final s in vm.suggestions) ...[
+                      TactileChoicePill(
+                        label: s,
+                        dense: true,
+                        icon: PhosphorIconsRegular.sparkle,
+                        onTap: vm.isThinking ? null : () => _send(s),
+                      ),
+                      const SizedBox(width: Gap.sm),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
 
             // Voice STT indicator
             if (vm.isListening)

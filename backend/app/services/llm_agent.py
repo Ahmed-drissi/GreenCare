@@ -736,6 +736,141 @@ def _run_gemini_agronomist(
     return "", [], None, None
 
 
+def _parse_suggestions_json(raw: str) -> list[str]:
+    """Extract up to 3 unique follow-up suggestion strings from a raw LLM response."""
+    cleaned = _strip_thinking_tags(raw)
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE | re.DOTALL).strip()
+    start = cleaned.find("[")
+    end = cleaned.rfind("]")
+    if start == -1 or end == -1 or end <= start:
+        return []
+    try:
+        parsed = json.loads(cleaned[start : end + 1])
+    except ValueError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in parsed:
+        if not isinstance(item, str):
+            continue
+        text = " ".join(item.split()).strip()
+        if not text or len(text) > 80:
+            continue
+        key = text.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(text)
+        if len(out) >= 3:
+            break
+    return out
+
+
+def _build_contextual_suggestions(ctx: dict[str, Any], fr: bool) -> list[str]:
+    """Build dynamic telemetry-grounded follow-up suggestions without an LLM call."""
+    zones = ctx.get("zones", [])
+    anomalies = ctx.get("active_anomalies", [])
+    suggestions: list[str] = []
+
+    if zones:
+        driest = min(
+            zones,
+            key=lambda z: float((z.get("live_telemetry") or {}).get("soil_moisture", 100.0)),
+        )
+        d_name = driest.get("name") or driest.get("id") or "Zone 1"
+        d_moist = float((driest.get("live_telemetry") or {}).get("soil_moisture", 50.0))
+        if d_moist < 45.0:
+            suggestions.append(
+                f"Arroser {d_name} ({d_moist:.0f}%) ?" if fr else f"Water {d_name} ({d_moist:.0f}%)?"
+            )
+        else:
+            suggestions.append(
+                f"État complet de {d_name} ?" if fr else f"Full status for {d_name}?"
+            )
+
+        warmest = max(
+            zones,
+            key=lambda z: float((z.get("live_telemetry") or {}).get("temperature", 0.0)),
+        )
+        w_name = warmest.get("name") or warmest.get("id") or "Zone 1"
+        w_temp = float((warmest.get("live_telemetry") or {}).get("temperature", 24.0))
+        if w_temp >= 28.0:
+            suggestions.append(
+                f"Activer la ventilation sur {w_name} ?" if fr else f"Turn on ventilation in {w_name}?"
+            )
+        else:
+            suggestions.append(
+                "Comparer l'humidité de toutes les zones" if fr else "Compare moisture across all zones"
+            )
+
+    if anomalies:
+        first_anom = str(anomalies[0].get("anomaly_type") or "anomalie").replace("_", " ")
+        suggestions.append(
+            f"Comment traiter {first_anom} ?" if fr else f"How to treat {first_anom}?"
+        )
+    else:
+        suggestions.append(
+            "Vérifier le niveau du réservoir d'eau" if fr else "Check water tank reserve"
+        )
+
+    return suggestions[:3]
+
+
+def _generate_follow_up_suggestions(
+    message: str,
+    reply: str,
+    ctx: dict[str, Any],
+    cfg: Settings,
+    mode: str,
+) -> list[str]:
+    """Ask the local LLM for 3 short follow-up suggestions, with contextual fallback."""
+    fr = _is_french(message)
+    base_url = cfg.LOCAL_LLM_BASE_URL.strip().rstrip("/")
+    if mode in {"local", "auto"} and base_url and reply:
+        url = f"{base_url}/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        if cfg.LOCAL_LLM_API_KEY.strip():
+            headers["Authorization"] = f"Bearer {cfg.LOCAL_LLM_API_KEY.strip()}"
+        lang_label = "French" if fr else "English"
+        prompt = (
+            f"Based on the conversation and greenhouse telemetry below, suggest 3 concise follow-up "
+            f"questions or actions the grower might tap next in {lang_label} (max 8 words each). "
+            f"Output ONLY a valid JSON array of 3 strings.\n"
+            f"CONTEXT:\n{json.dumps(ctx, ensure_ascii=False)}"
+        )
+        payload = {
+            "model": cfg.LOCAL_LLM_MODEL,
+            "messages": [
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": message},
+                {"role": "assistant", "content": reply},
+                {"role": "user", "content": "Generate 3 follow-up suggestions as a JSON array."},
+            ],
+            "temperature": 0.4,
+            "max_tokens": 120,
+        }
+        try:
+            resp = httpx.post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=min(15.0, cfg.LOCAL_LLM_TIMEOUT_SECONDS),
+            )
+            resp.raise_for_status()
+            choices = resp.json().get("choices") or []
+            if choices:
+                raw = str((choices[0].get("message") or {}).get("content") or "")
+                parsed = _parse_suggestions_json(raw)
+                if parsed:
+                    return parsed
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("Follow-up suggestion generation failed: %s", exc)
+
+    return _build_contextual_suggestions(ctx, fr=fr)
+
+
 def chat_with_agronomist(
     message: str,
     user_id: str,
@@ -789,6 +924,9 @@ def chat_with_agronomist(
         action_suggested=action_suggested,
     )
 
+    live_ctx = _build_context_snapshot(ds, zone_id)
+    suggestions = _generate_follow_up_suggestions(message, reply, live_ctx, cfg, mode)
+
     return {
         "conversation_id": conv_id,
         "zone_id": zone_id or "all",
@@ -796,7 +934,8 @@ def chat_with_agronomist(
         "reply": reply,
         "tool_calls": tool_calls,
         "action_suggested": action_suggested,
-        "live_context": _build_context_snapshot(ds, zone_id),
+        "suggestions": suggestions,
+        "live_context": live_ctx,
     }
 
 
@@ -1256,6 +1395,9 @@ def stream_chat_with_agronomist(
         action_suggested=action_suggested,
     )
 
+    live_ctx = _build_context_snapshot(ds, zone_id)
+    suggestions = _generate_follow_up_suggestions(message, reply, live_ctx, cfg, mode)
+
     yield {
         "type": "done",
         "conversation_id": conv_id,
@@ -1264,5 +1406,6 @@ def stream_chat_with_agronomist(
         "reply": reply,
         "tool_calls": tool_calls,
         "action_suggested": action_suggested,
-        "live_context": _build_context_snapshot(ds, zone_id),
+        "suggestions": suggestions,
+        "live_context": live_ctx,
     }

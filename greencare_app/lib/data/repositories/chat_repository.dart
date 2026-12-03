@@ -35,10 +35,16 @@ class ChatTokenEvent extends ChatStreamEvent {
 }
 
 class ChatDoneEvent extends ChatStreamEvent {
-  const ChatDoneEvent({this.conversationId, this.reply, this.action});
+  const ChatDoneEvent({
+    this.conversationId,
+    this.reply,
+    this.action,
+    this.suggestions = const [],
+  });
   final String? conversationId;
   final String? reply;
   final ProposedWatering? action;
+  final List<String> suggestions;
 }
 
 /// Agronomist LLM repository (US #29/#30/#32). Calls FastAPI `/assistant/chat`
@@ -361,10 +367,18 @@ class ChatRepository {
                 gh,
                 dry,
               );
+              final rawSuggestions = evt['suggestions'];
+              final suggestions = rawSuggestions is List
+                  ? rawSuggestions
+                      .map((e) => e.toString().trim())
+                      .where((s) => s.isNotEmpty)
+                      .toList()
+                  : const <String>[];
               yield ChatDoneEvent(
                 conversationId: _backendConversationId,
                 reply: evt['reply']?.toString(),
                 action: action,
+                suggestions: suggestions,
               );
           }
         }
@@ -402,7 +416,39 @@ class ChatRepository {
         }
       }
     }
-    yield ChatDoneEvent(reply: offlineMsg.text, action: offlineMsg.action);
+    final offlineSuggestions = _buildOfflineSuggestions(gh, dry, lang);
+    yield ChatDoneEvent(
+      reply: offlineMsg.text,
+      action: offlineMsg.action,
+      suggestions: offlineSuggestions,
+    );
+  }
+
+  List<String> _buildOfflineSuggestions(
+    Greenhouse gh,
+    Zone dry,
+    String lang,
+  ) {
+    final fr = lang == 'fr';
+    final moist = dry.soilMoisture.round();
+    final temp = gh.microclimate.airTemperature;
+    return [
+      if (moist < 45)
+        (fr
+            ? 'Arroser la zone ${dry.code} ($moist%) ?'
+            : 'Water zone ${dry.code} ($moist%)?')
+      else
+        (fr ? 'État de la zone ${dry.code} ?' : 'Status of zone ${dry.code}?'),
+      if (temp >= 28.0)
+        (fr
+            ? 'Activer l\'aération (${temp.toStringAsFixed(1)}°C) ?'
+            : 'Turn on vents (${temp.toStringAsFixed(1)}°C)?')
+      else
+        (fr ? 'Comparer les zones' : 'Compare all zones'),
+      fr
+          ? 'Niveau du réservoir (${gh.tank.percent}%) ?'
+          : 'Check water tank (${gh.tank.percent}%)?',
+    ];
   }
 
   Future<ChatMessage> ask(

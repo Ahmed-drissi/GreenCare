@@ -196,6 +196,9 @@ void main() {
       await tester.tap(find.text('Assistant'));
       await tester.pump(const Duration(milliseconds: 80));
 
+      // No hardcoded suggestion strip before any model reply.
+      expect(find.byKey(const Key('dynamic_suggestions_strip')), findsNothing);
+
       await tester.enterText(
         find.byKey(const Key('chat_input_field')),
         'Faut-il arroser aujourd hui ?',
@@ -203,6 +206,9 @@ void main() {
       await tester.tap(find.byKey(const Key('chat_send_button')));
       await tester.pump(const Duration(milliseconds: 40));
       await tester.pump(const Duration(milliseconds: 350));
+
+      // Dynamic suggestions appear after reply.
+      expect(find.byKey(const Key('dynamic_suggestions_strip')), findsOneWidget);
 
       // Collapsible activity indicator shows completion summary and expands on tap.
       expect(find.byKey(const Key('assistant_activity_toggle')), findsOneWidget);
