@@ -200,6 +200,8 @@ void main() {
 
       // Collapsible activity indicator shows completion summary and expands on tap.
       expect(find.byKey(const Key('assistant_activity_toggle')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('assistant_activity_toggle')));
+      await tester.pump(const Duration(milliseconds: 50));
       await tester.tap(find.byKey(const Key('assistant_activity_toggle')));
       await tester.pump(const Duration(milliseconds: 220));
       expect(find.text('Lecture des capteurs de la serre...'), findsOneWidget);

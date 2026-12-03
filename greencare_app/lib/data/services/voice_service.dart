@@ -82,8 +82,8 @@ class DeviceVoiceService implements VoiceService {
 
       await stt.listen(
         onResult: (result) => onResult(result.recognizedWords, result.finalResult),
-        localeId: _sttLocale(lang),
         listenOptions: SpeechListenOptions(
+          localeId: _sttLocale(lang),
           partialResults: true,
           cancelOnError: true,
           listenMode: ListenMode.dictation,
