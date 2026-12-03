@@ -7,6 +7,7 @@ import 'package:greencare/data/repositories/greenhouse_repository.dart';
 import 'package:greencare/data/services/voice_service.dart';
 import 'package:greencare/main.dart';
 import 'package:greencare/ui/core/theme/app_theme.dart';
+import 'package:greencare/ui/core/widgets/markdown_text.dart';
 
 class _FakeVoiceService implements VoiceService {
   String? spokenText;
@@ -313,6 +314,48 @@ void main() {
 
       await tester.pumpWidget(const SizedBox());
       ghRepo.dispose();
+    },
+  );
+
+  testWidgets(
+    'MarkdownText renders headings, bold, lists, code, and tables without raw delimiters',
+    (WidgetTester tester) async {
+      const sample = '''
+## État des zones
+
+**Zone A** est à `62%` d'humidité.
+
+- Vérifier `zone_2`
+- Activer la *ventilation*
+
+| Zone | Humidité |
+| --- | --- |
+| Zone A | 62% |
+| Zone B | 34% |
+''';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: const Scaffold(
+            body: SingleChildScrollView(
+              padding: EdgeInsets.all(16),
+              child: MarkdownText(
+                data: sample,
+                style: TextStyle(fontSize: 14, color: Colors.black),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('État des zones'), findsOneWidget);
+      expect(find.textContaining('**'), findsNothing);
+      expect(find.textContaining('Zone A est à'), findsOneWidget);
+      expect(find.textContaining('Vérifier'), findsOneWidget);
+      expect(find.byType(Table), findsOneWidget);
+      expect(find.text('34%'), findsOneWidget);
     },
   );
 }

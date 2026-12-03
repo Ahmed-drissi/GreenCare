@@ -9,6 +9,7 @@ import '../../../core/l10n_x.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/buttons.dart';
+import '../../../core/widgets/markdown_text.dart';
 import '../../../core/widgets/motion.dart';
 import '../../../core/widgets/primitives.dart';
 import '../../auth/view_models/session_view_model.dart';
@@ -712,12 +713,17 @@ class _MessageBubble extends StatelessWidget {
                       if (message.text.isNotEmpty) const SizedBox(height: Gap.sm),
                     ],
                     if (message.text.isNotEmpty)
-                      Text(
-                        message.text,
-                        style: text.bodyMedium!.copyWith(
-                          color: isUser ? c.onAccent : c.ink,
-                        ),
-                      ),
+                      isUser
+                          ? Text(
+                              message.text,
+                              style: text.bodyMedium!.copyWith(
+                                color: c.onAccent,
+                              ),
+                            )
+                          : MarkdownText(
+                              data: message.text,
+                              style: text.bodyMedium!.copyWith(color: c.ink),
+                            ),
                     if (!isUser &&
                         !message.isStreaming &&
                         message.text.isNotEmpty) ...[
