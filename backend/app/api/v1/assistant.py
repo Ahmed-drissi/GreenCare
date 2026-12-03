@@ -19,7 +19,7 @@ router = APIRouter(prefix="/assistant", tags=["assistant"])
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
-    zone_id: str = "zone_1"
+    zone_id: str | None = None
     conversation_id: str | None = None
 
 

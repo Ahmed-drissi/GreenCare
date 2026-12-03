@@ -118,30 +118,101 @@ def set_actuator_state(
     }
 
 
-def _build_context_snapshot(store: DataStore, zone_id: str) -> dict[str, Any]:
-    live = store.get_live_telemetry(zone_id) or {}
-    actuators = store.get_actuators(zone_id) or {}
-    zone_meta = store.get_zone(zone_id) or {"id": zone_id, "name": zone_id, "species": "Unknown", "growth_stage": "ADULT"}
-    anomalies = [
+def _build_context_snapshot(store: DataStore, zone_id: str | None = None) -> dict[str, Any]:
+    """Build a snapshot containing live telemetry, actuators, and anomalies for all zones."""
+    all_telemetry = store.get_live_telemetry() or {}
+    all_actuators = store.get_actuators() or {}
+    raw_anomalies = [
         {"id": aid, **a}
         for aid, a in store.get_active_anomalies().items()
-        if a.get("zone_id") == zone_id and not a.get("acknowledged", False)
+        if not a.get("acknowledged", False)
     ]
+
+    zone_list = store.list_zones()
+    seen_ids: set[str] = set()
+    zones: list[dict[str, Any]] = []
+
+    for z_meta in zone_list:
+        zid = str(z_meta.get("id") or "")
+        if not zid:
+            continue
+        seen_ids.add(zid)
+        z_anomalies = [a for a in raw_anomalies if a.get("zone_id") == zid]
+        zones.append(
+            {
+                **z_meta,
+                "live_telemetry": all_telemetry.get(zid, {}),
+                "actuators": all_actuators.get(zid, {}),
+                "active_anomalies": z_anomalies,
+            }
+        )
+
+    for zid, tel in all_telemetry.items():
+        if zid in seen_ids:
+            continue
+        zones.append(
+            {
+                "id": zid,
+                "name": zid,
+                "species": "Unknown",
+                "growth_stage": "ADULT",
+                "live_telemetry": tel,
+                "actuators": all_actuators.get(zid, {}),
+                "active_anomalies": [a for a in raw_anomalies if a.get("zone_id") == zid],
+            }
+        )
+
     snapshot: dict[str, Any] = {
-        "zone": zone_meta,
-        "live_telemetry": live,
-        "actuators": actuators,
-        "active_anomalies": anomalies,
+        "zones": zones,
+        "active_anomalies": raw_anomalies,
     }
-    if anomalies:
+    if zone_id:
+        snapshot["requested_zone_id"] = zone_id
+    if raw_anomalies:
         guidance = {
             a["anomaly_type"]: ANOMALY_GUIDANCE[a["anomaly_type"]]
-            for a in anomalies
+            for a in raw_anomalies
             if a.get("anomaly_type") in ANOMALY_GUIDANCE
         }
         if guidance:
             snapshot["disease_guidance"] = guidance
     return snapshot
+
+
+def _resolve_zone_from_message(
+    message: str,
+    zones: list[dict[str, Any]],
+    fallback_zone_id: str | None = None,
+) -> str:
+    """Resolve the target zone_id from user text, falling back to fallback_zone_id or zone_1."""
+    lower = message.lower()
+    valid_ids = {str(z.get("id")) for z in zones if z.get("id")}
+
+    num_match = re.search(r"\bzone[\s_]*([1-9])\b", lower)
+    if num_match:
+        candidate = f"zone_{num_match.group(1)}"
+        if not valid_ids or candidate in valid_ids:
+            return candidate
+
+    letter_match = re.search(r"\bzone[\s_]*([a-d])\b", lower)
+    if letter_match:
+        idx = ord(letter_match.group(1)) - ord("a") + 1
+        candidate = f"zone_{idx}"
+        if not valid_ids or candidate in valid_ids:
+            return candidate
+
+    for z in zones:
+        zid = str(z.get("id") or "")
+        zname = str(z.get("name") or "").lower()
+        species = str(z.get("species") or "").lower()
+        if zid and (zid.lower() in lower or (zname and zname in lower) or (species and species in lower)):
+            return zid
+
+    if fallback_zone_id and (not valid_ids or fallback_zone_id in valid_ids):
+        return fallback_zone_id
+    if zones and zones[0].get("id"):
+        return str(zones[0]["id"])
+    return fallback_zone_id or "zone_1"
 
 
 def _is_french(text: str) -> bool:
@@ -172,22 +243,24 @@ def _is_french(text: str) -> bool:
 
 def _run_fallback_agronomist(
     message: str,
-    zone_id: str,
+    zone_id: str | None,
     ctx: dict[str, Any],
     store: DataStore,
 ) -> tuple[str, list[dict[str, Any]], dict[str, Any] | None]:
     lower = message.lower()
     fr = _is_french(message)
-    live = ctx["live_telemetry"]
-    zone_name = ctx["zone"].get("name", zone_id)
+    zones = ctx.get("zones", [])
+    target_zone_id = _resolve_zone_from_message(message, zones, zone_id)
+    target_zone = next((z for z in zones if z.get("id") == target_zone_id), None) or (
+        zones[0] if zones else {"id": target_zone_id, "name": target_zone_id, "live_telemetry": {}, "active_anomalies": []}
+    )
+    live = target_zone.get("live_telemetry", {})
+    zone_name = target_zone.get("name", target_zone_id)
     moisture = float(live.get("soil_moisture", 0.0))
     temp = float(live.get("temperature", 0.0))
     humidity = float(live.get("air_humidity", 0.0))
     tank = float(live.get("water_tank_level", 0.0))
-    lux = float(live.get("luminosity", 0.0))
-    co_ppm = float(live.get("co_level", 0.0))
-    raining = bool(live.get("rain", False))
-    anomalies = ctx["active_anomalies"]
+    anomalies = ctx.get("active_anomalies", [])
 
     tool_calls: list[dict[str, Any]] = []
     action_suggested: dict[str, Any] | None = None
@@ -203,9 +276,9 @@ def _run_fallback_agronomist(
     duration_sec = int(dur_match.group(1)) if dur_match else 30
 
     if stop_pump_intent:
-        res = set_actuator_state(store, zone_id, "pump", False)
+        res = set_actuator_state(store, target_zone_id, "pump", False)
         tool_calls.append(res)
-        action_suggested = {"type": "PUMP_STOPPED", "zone_id": zone_id}
+        action_suggested = {"type": "PUMP_STOPPED", "zone_id": target_zone_id}
         reply = (
             f"Pompe arrêtée sur {zone_name}. Humidité du sol actuelle : {moisture:.1f}%."
             if fr
@@ -214,12 +287,12 @@ def _run_fallback_agronomist(
         return reply, tool_calls, action_suggested
 
     if irrigate_intent:
-        res = trigger_irrigation(store, zone_id=zone_id, duration_seconds=duration_sec)
+        res = trigger_irrigation(store, zone_id=target_zone_id, duration_seconds=duration_sec)
         tool_calls.append(res)
         if res.get("executed"):
             action_suggested = {
                 "type": "IRRIGATION_TRIGGERED",
-                "zone_id": zone_id,
+                "zone_id": target_zone_id,
                 "duration_seconds": res["duration_seconds"],
             }
             reply = (
@@ -237,9 +310,9 @@ def _run_fallback_agronomist(
 
     if any(kw in lower for kw in ("ventilation", "aération", "aeration", "vents", "aérer")):
         turn_on = not any(kw in lower for kw in ("off", "éteins", "eteins", "ferme", "stop"))
-        res = set_actuator_state(store, zone_id, "ventilation", turn_on)
+        res = set_actuator_state(store, target_zone_id, "ventilation", turn_on)
         tool_calls.append(res)
-        action_suggested = {"type": "VENTILATION_SET", "zone_id": zone_id, "state": turn_on}
+        action_suggested = {"type": "VENTILATION_SET", "zone_id": target_zone_id, "state": turn_on}
         reply = (
             f"Ventilation {'activée' if turn_on else 'désactivée'} sur {zone_name} "
             f"(T° {temp:.1f}°C, humidité air {humidity:.1f}%)."
@@ -249,43 +322,49 @@ def _run_fallback_agronomist(
         )
         return reply, tool_calls, action_suggested
 
-    # General agronomic status summary
+    # General agronomic status summary across all zones
     if fr:
-        parts = [
-            f"État en direct pour {zone_name} ({ctx['zone'].get('species', '')}, stade {ctx['zone'].get('growth_stage', '')}) :",
-            f"• Humidité du sol : {moisture:.1f}% ({'sec — irrigation recommandée' if moisture < 40 else 'optimale' if moisture <= 72 else 'saturé'})",
-            f"• Microclimat : {temp:.1f}°C, {humidity:.1f}% HR, {lux:.0f} Lux, CO {co_ppm:.0f} ppm, Pluie : {'Oui' if raining else 'Non'}",
-            f"• Réservoir d'eau : {tank:.1f}%",
-        ]
+        parts = ["État en direct de la serre (toutes les zones) :"]
+        for z in zones:
+            z_live = z.get("live_telemetry", {})
+            z_m = float(z_live.get("soil_moisture", 0.0))
+            z_t = float(z_live.get("temperature", 0.0))
+            z_h = float(z_live.get("air_humidity", 0.0))
+            parts.append(
+                f"• {z.get('name', z.get('id'))} ({z.get('species', '')}) : sol {z_m:.1f}%, {z_t:.1f}°C, {z_h:.1f}% HR"
+            )
+        parts.append(f"• Réservoir d'eau : {tank:.1f}%")
         if anomalies:
             names = ", ".join(a.get("anomaly_type", "Anomalie") for a in anomalies)
             parts.append(f"• Alertes actives : {names}. Surveillez l'humidité foliaire et évitez l'arrosage excessif.")
-        if moisture < 40 and tank >= 15:
-            parts.append("Souhaitez-vous que je lance un cycle d'arrosage de 30s ?")
         reply = "\n".join(parts)
     else:
-        parts = [
-            f"Live agronomic briefing for {zone_name} ({ctx['zone'].get('species', '')}, stage {ctx['zone'].get('growth_stage', '')}):",
-            f"• Soil moisture: {moisture:.1f}% ({'dry — irrigation recommended' if moisture < 40 else 'optimal' if moisture <= 72 else 'saturated'})",
-            f"• Microclimate: {temp:.1f}°C, {humidity:.1f}% RH, {lux:.0f} Lux, CO {co_ppm:.0f} ppm, Rain: {'Yes' if raining else 'No'}",
-            f"• Water tank: {tank:.1f}%",
-        ]
+        parts = ["Live greenhouse briefing (all zones):"]
+        for z in zones:
+            z_live = z.get("live_telemetry", {})
+            z_m = float(z_live.get("soil_moisture", 0.0))
+            z_t = float(z_live.get("temperature", 0.0))
+            z_h = float(z_live.get("air_humidity", 0.0))
+            parts.append(
+                f"• {z.get('name', z.get('id'))} ({z.get('species', '')}): soil {z_m:.1f}%, {z_t:.1f}°C, {z_h:.1f}% RH"
+            )
+        parts.append(f"• Water tank: {tank:.1f}%")
         if anomalies:
             names = ", ".join(a.get("anomaly_type", "Anomaly") for a in anomalies)
             parts.append(f"• Active CV alerts: {names}. Keep foliage dry and maintain good ventilation.")
-        if moisture < 40 and tank >= 15:
-            parts.append("Would you like me to run a 30s irrigation cycle?")
         reply = "\n".join(parts)
 
     return reply, tool_calls, action_suggested
 
 
 def _build_system_instruction(ctx: dict[str, Any]) -> str:
-    """Build the system instruction with live greenhouse context."""
+    """Build the system instruction with live greenhouse context for all zones."""
     return (
         "You are GreenCare AI Agronomist. Reply concisely in the user's language (French or English). "
-        "Use the live greenhouse telemetry below. Only call trigger_irrigation when the user asks to irrigate "
-        "or explicitly confirms watering, and never exceed 90s.\n"
+        "The LIVE CONTEXT below contains telemetry, actuators, and active anomalies for ALL greenhouse zones (`zones`). "
+        "When calling `trigger_irrigation` or `set_actuator_state`, always pass the exact `zone_id` matching the zone "
+        "the user refers to (e.g. Zone A -> zone_1, Zone B -> zone_2, Zone C -> zone_3, Zone D -> zone_4). "
+        "Only call trigger_irrigation when the user asks to irrigate or explicitly confirms watering, and never exceed 90s.\n"
         f"LIVE CONTEXT:\n{json.dumps(ctx, ensure_ascii=False)}"
     )
 
@@ -660,16 +739,17 @@ def _run_gemini_agronomist(
 def chat_with_agronomist(
     message: str,
     user_id: str,
-    zone_id: str = "zone_1",
+    zone_id: str | None = None,
     conversation_id: str | None = None,
     store: DataStore | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """Process a user query with live RTDB context and actuator tool-calling."""
+    """Process a user query with live RTDB context across all zones and actuator tool-calling."""
     ds = store or get_datastore()
     cfg = settings or get_settings()
     conv_id = conversation_id or f"conv_{uuid.uuid4().hex[:10]}"
     ctx = _build_context_snapshot(ds, zone_id)
+    resolved_zone_id = _resolve_zone_from_message(message, ctx.get("zones", []), zone_id)
     history = _get_recent_history_messages(ds, conversation_id, user_id, cfg.LOCAL_LLM_HISTORY_TURNS)
 
     reply = ""
@@ -679,25 +759,27 @@ def chat_with_agronomist(
 
     mode = cfg.LLM_PROVIDER.lower().strip()
     if mode == "local":
-        reply, tool_calls, action_suggested, p = _run_local_agronomist(message, zone_id, ctx, history, ds, cfg)
+        reply, tool_calls, action_suggested, p = _run_local_agronomist(message, resolved_zone_id, ctx, history, ds, cfg)
         if p:
             provider = p
     elif mode == "gemini":
-        reply, tool_calls, action_suggested, p = _run_gemini_agronomist(message, zone_id, ctx, ds, cfg)
+        reply, tool_calls, action_suggested, p = _run_gemini_agronomist(message, resolved_zone_id, ctx, ds, cfg)
         if p:
             provider = p
     elif mode == "auto":
         if cfg.LOCAL_LLM_BASE_URL.strip():
-            reply, tool_calls, action_suggested, p = _run_local_agronomist(message, zone_id, ctx, history, ds, cfg)
+            reply, tool_calls, action_suggested, p = _run_local_agronomist(
+                message, resolved_zone_id, ctx, history, ds, cfg
+            )
             if p:
                 provider = p
         if not reply and cfg.GEMINI_API_KEY.strip():
-            reply, tool_calls, action_suggested, p = _run_gemini_agronomist(message, zone_id, ctx, ds, cfg)
+            reply, tool_calls, action_suggested, p = _run_gemini_agronomist(message, resolved_zone_id, ctx, ds, cfg)
             if p:
                 provider = p
 
     if not reply:
-        reply, tool_calls, action_suggested = _run_fallback_agronomist(message, zone_id, ctx, ds)
+        reply, tool_calls, action_suggested = _run_fallback_agronomist(message, resolved_zone_id, ctx, ds)
 
     ds.append_chat_turn(
         conv_id=conv_id,
@@ -709,7 +791,7 @@ def chat_with_agronomist(
 
     return {
         "conversation_id": conv_id,
-        "zone_id": zone_id,
+        "zone_id": zone_id or "all",
         "provider": provider,
         "reply": reply,
         "tool_calls": tool_calls,
@@ -1079,12 +1161,12 @@ def _stream_local_agronomist(
 def stream_chat_with_agronomist(
     message: str,
     user_id: str,
-    zone_id: str = "zone_1",
+    zone_id: str | None = None,
     conversation_id: str | None = None,
     store: DataStore | None = None,
     settings: Settings | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """Stream status, thinking, tool call, and token events for a user chat turn."""
+    """Stream status, thinking, tool call, and token events for a user chat turn across all zones."""
     ds = store or get_datastore()
     cfg = settings or get_settings()
     conv_id = conversation_id or f"conv_{uuid.uuid4().hex[:10]}"
@@ -1096,6 +1178,7 @@ def stream_chat_with_agronomist(
         "label": "Lecture des capteurs de la serre..." if fr else "Reading greenhouse telemetry...",
     }
     ctx = _build_context_snapshot(ds, zone_id)
+    resolved_zone_id = _resolve_zone_from_message(message, ctx.get("zones", []), zone_id)
     history = _get_recent_history_messages(ds, conversation_id, user_id, cfg.LOCAL_LLM_HISTORY_TURNS)
 
     reply = ""
@@ -1105,7 +1188,7 @@ def stream_chat_with_agronomist(
 
     mode = cfg.LLM_PROVIDER.lower().strip()
     if mode in {"local", "auto"} and cfg.LOCAL_LLM_BASE_URL.strip():
-        for evt in _stream_local_agronomist(message, zone_id, ctx, history, ds, cfg):
+        for evt in _stream_local_agronomist(message, resolved_zone_id, ctx, history, ds, cfg):
             if evt.get("type") == "_internal_result":
                 reply = str(evt.get("reply") or "")
                 tool_calls = list(evt.get("tool_calls") or [])
@@ -1120,7 +1203,7 @@ def stream_chat_with_agronomist(
             "phase": "thinking",
             "label": "Réflexion en cours..." if fr else "Thinking...",
         }
-        reply, tool_calls, action_suggested, p = _run_gemini_agronomist(message, zone_id, ctx, ds, cfg)
+        reply, tool_calls, action_suggested, p = _run_gemini_agronomist(message, resolved_zone_id, ctx, ds, cfg)
         if p:
             provider = p
         if reply:
@@ -1147,7 +1230,7 @@ def stream_chat_with_agronomist(
             "phase": "thinking",
             "label": "Analyse agronomique..." if fr else "Analyzing telemetry...",
         }
-        reply, tool_calls, action_suggested = _run_fallback_agronomist(message, zone_id, ctx, ds)
+        reply, tool_calls, action_suggested = _run_fallback_agronomist(message, resolved_zone_id, ctx, ds)
         for tc in tool_calls:
             t_name = str(tc.get("tool") or "tool")
             yield {
@@ -1176,7 +1259,7 @@ def stream_chat_with_agronomist(
     yield {
         "type": "done",
         "conversation_id": conv_id,
-        "zone_id": zone_id,
+        "zone_id": zone_id or "all",
         "provider": provider,
         "reply": reply,
         "tool_calls": tool_calls,

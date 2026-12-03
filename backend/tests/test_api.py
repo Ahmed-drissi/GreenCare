@@ -720,3 +720,42 @@ def test_local_llm_stream_tool_calling_triggers_pump(client, monkeypatch: pytest
     assert done_evt["action_suggested"]["type"] == "IRRIGATION_TRIGGERED"
     assert store.get_actuators("zone_2")["pump"]["state"] is True
     assert store.get_actuators("zone_2")["pump"]["auto_cutoff_sec"] == 20
+
+
+def test_local_llm_receives_all_zones_context(client, monkeypatch: pytest.MonkeyPatch):
+    import httpx
+    from app.services import llm_agent
+
+    tc, _ = client
+    monkeypatch.setenv("LLM_PROVIDER", "local")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "google/gemma-4-e4b")
+    get_settings.cache_clear()
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    captured_system: list[str] = []
+
+    def fake_post(url: str, json: dict, headers: dict, timeout: float):
+        captured_system.append(json["messages"][0]["content"])
+        req = httpx.Request("POST", url)
+        return httpx.Response(
+            200,
+            request=req,
+            json={"choices": [{"message": {"role": "assistant", "content": "Toutes les zones sont vérifiées."}}]},
+        )
+
+    monkeypatch.setattr(llm_agent.httpx, "post", fake_post)
+
+    resp = tc.post(
+        "/api/v1/assistant/chat",
+        headers=headers,
+        json={"message": "Compare toutes les zones"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["zone_id"] == "all"
+    zone_ids = {z["id"] for z in body["live_context"]["zones"]}
+    assert {"zone_1", "zone_2", "zone_3", "zone_4"}.issubset(zone_ids)
+    for zid in ("zone_1", "zone_2", "zone_3", "zone_4"):
+        assert zid in captured_system[0]
