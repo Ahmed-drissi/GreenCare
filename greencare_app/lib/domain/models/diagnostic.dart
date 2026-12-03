@@ -44,6 +44,9 @@ class LeafDiagnostic {
     this.modelName = 'plant_detector_int8.tflite',
     this.zoneId,
     this.species,
+    this.llmSteps = const [],
+    this.llmSummary,
+    this.llmProvider,
   });
 
   final String id;
@@ -71,4 +74,7 @@ class LeafDiagnostic {
 
   final String? zoneId;
   final PlantSpecies? species;
+  final List<String> llmSteps;
+  final String? llmSummary;
+  final String? llmProvider;
 }

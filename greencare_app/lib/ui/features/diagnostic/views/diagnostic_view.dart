@@ -11,8 +11,10 @@ import '../../../core/l10n_x.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/buttons.dart';
+import '../../../core/widgets/markdown_text.dart';
 import '../../../core/widgets/motion.dart';
 import '../../../core/widgets/primitives.dart';
+import '../../settings/view_models/settings_view_model.dart';
 import '../view_models/diagnostic_view_model.dart';
 import '../widgets/web_camera_capture.dart';
 
@@ -57,7 +59,8 @@ class _DiagnosticViewState extends State<DiagnosticView> {
     }
 
     if (bytes != null && bytes.isNotEmpty && mounted) {
-      await vm.analyseImage(bytes);
+      final lang = context.read<SettingsViewModel>().locale.languageCode;
+      await vm.analyseImage(bytes, lang: lang);
     }
   }
 
@@ -787,10 +790,16 @@ class _DiagnosisResultCard extends StatelessWidget {
               ),
             ] else ...[
               const SizedBox(height: Gap.md),
-              Text(
-                l10n.diseaseDescription(result.disease),
-                style: text.bodyMedium,
-              ),
+              if (result.llmSummary != null && result.llmSummary!.isNotEmpty)
+                MarkdownText(
+                  data: result.llmSummary!,
+                  style: text.bodyMedium!.copyWith(color: c.ink),
+                )
+              else
+                Text(
+                  l10n.diseaseDescription(result.disease),
+                  style: text.bodyMedium,
+                ),
             ],
             if (result.detections.length > 1) ...[
               const SizedBox(height: Gap.md),
@@ -810,32 +819,69 @@ class _DiagnosisResultCard extends StatelessWidget {
             const SizedBox(height: Gap.lg),
             const Divider(),
             const SizedBox(height: Gap.md),
-            SectionLabel(l10n.treatmentPlan),
+            Row(
+              children: [
+                Expanded(child: SectionLabel(l10n.treatmentPlan)),
+                if (result.llmSteps.isNotEmpty)
+                  const StatusPill(
+                    label: 'AI',
+                    tone: Tone.accent,
+                    icon: PhosphorIconsRegular.sparkle,
+                    dense: true,
+                  ),
+              ],
+            ),
             const SizedBox(height: Gap.sm),
-            for (var i = 0; i < result.steps.length; i++)
-              Padding(
-                padding: const EdgeInsets.only(bottom: Gap.sm),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${i + 1}.',
-                      style: AppTheme.mono(
-                        size: 13,
-                        weight: FontWeight.w600,
-                        color: c.accent,
+            if (result.llmSteps.isNotEmpty)
+              for (var i = 0; i < result.llmSteps.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: Gap.sm),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${i + 1}.',
+                        style: AppTheme.mono(
+                          size: 13,
+                          weight: FontWeight.w600,
+                          color: c.accent,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: Gap.sm),
-                    Expanded(
-                      child: Text(
-                        l10n.treatment(result.steps[i]),
-                        style: text.bodyMedium!.copyWith(color: c.ink),
+                      const SizedBox(width: Gap.sm),
+                      Expanded(
+                        child: MarkdownText(
+                          data: result.llmSteps[i],
+                          style: text.bodyMedium!.copyWith(color: c.ink),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
+                )
+            else
+              for (var i = 0; i < result.steps.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: Gap.sm),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${i + 1}.',
+                        style: AppTheme.mono(
+                          size: 13,
+                          weight: FontWeight.w600,
+                          color: c.accent,
+                        ),
+                      ),
+                      const SizedBox(width: Gap.sm),
+                      Expanded(
+                        child: Text(
+                          l10n.treatment(result.steps[i]),
+                          style: text.bodyMedium!.copyWith(color: c.ink),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
             const SizedBox(height: Gap.md),
             Wrap(
               spacing: Gap.sm,

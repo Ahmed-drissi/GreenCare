@@ -326,4 +326,25 @@ class BackendApiClient {
     if (items is! List) return const [];
     return items.whereType<Map<String, dynamic>>().toList();
   }
+
+  Future<Map<String, dynamic>> fetchTreatmentPlan({
+    required String diseaseLabel,
+    required double confidence,
+    required bool isHealthy,
+    List<Map<String, dynamic>> detections = const [],
+    String language = 'fr',
+  }) async {
+    final res = await _client.post(
+      Uri.parse('$baseUrl/assistant/treatment-plan'),
+      headers: _headers(),
+      body: jsonEncode({
+        'disease_label': diseaseLabel,
+        'confidence': confidence,
+        'is_healthy': isHealthy,
+        'detections': detections,
+        'language': language,
+      }),
+    );
+    return _decodeJson(res);
+  }
 }

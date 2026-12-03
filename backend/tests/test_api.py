@@ -880,3 +880,57 @@ def test_local_llm_stream_generates_suggestions(client, monkeypatch: pytest.Monk
         "Vérifier le réservoir",
         "État de Zone A",
     ]
+
+
+def test_local_llm_treatment_plan(client, monkeypatch: pytest.MonkeyPatch):
+    import json
+
+    import httpx
+    from app.services import llm_agent
+
+    tc, _ = client
+    monkeypatch.setenv("LLM_PROVIDER", "local")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "google/gemma-4-e4b")
+    get_settings.cache_clear()
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    def fake_post(url: str, json: dict, headers: dict, timeout: float):
+        req = httpx.Request("POST", url)
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": (
+                                '<think>analyzing blight</think>'
+                                '{"summary": "Mildiou précoce détecté sur tomate.", '
+                                '"steps": ["Retirer les feuilles infectées.", "Activer la ventilation.", "Éviter l\'arrosage foliaire."]}'
+                            ),
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(llm_agent.httpx, "post", fake_post)
+
+    resp = tc.post(
+        "/api/v1/assistant/treatment-plan",
+        headers=headers,
+        json={
+            "disease_label": "Tomato_blight_leaf",
+            "confidence": 0.92,
+            "is_healthy": False,
+            "language": "fr",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["provider"] == "lm_studio (google/gemma-4-e4b)"
+    assert body["summary"] == "Mildiou précoce détecté sur tomate."
+    assert len(body["steps"]) == 3

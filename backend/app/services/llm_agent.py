@@ -1409,3 +1409,210 @@ def stream_chat_with_agronomist(
         "suggestions": suggestions,
         "live_context": live_ctx,
     }
+
+
+def _lookup_anomaly_guidance(disease_label: str) -> str | None:
+    """Match a detection class name against ANOMALY_GUIDANCE using normalized tokens."""
+    if disease_label in ANOMALY_GUIDANCE:
+        return ANOMALY_GUIDANCE[disease_label]
+    norm = re.sub(r"[^a-z0-9]+", "_", disease_label.lower()).strip("_")
+    for key, val in ANOMALY_GUIDANCE.items():
+        key_norm = re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
+        if key_norm == norm or key_norm in norm or norm in key_norm:
+            return val
+    return None
+
+
+def _parse_treatment_plan_response(raw: str) -> tuple[str, list[str]]:
+    """Parse an LLM treatment plan JSON response, with plain-text bullet fallback."""
+    cleaned = _strip_thinking_tags(raw)
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE | re.DOTALL).strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        try:
+            parsed = json.loads(cleaned[start : end + 1])
+            if isinstance(parsed, dict):
+                summary = str(parsed.get("summary") or "").strip()
+                raw_steps = parsed.get("steps")
+                if isinstance(raw_steps, list):
+                    steps = [
+                        " ".join(str(s).split()).strip()
+                        for s in raw_steps
+                        if str(s).strip()
+                    ][:6]
+                    if steps:
+                        return summary, steps
+        except ValueError:
+            pass
+
+    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    steps: list[str] = []
+    summary_parts: list[str] = []
+    for line in lines:
+        m = re.match(r"^(?:[-*•]|\d+[.)])\s+(.+)$", line)
+        if m:
+            steps.append(m.group(1).strip())
+        elif not steps:
+            summary_parts.append(line)
+    return " ".join(summary_parts).strip(), steps[:6]
+
+
+def _build_fallback_treatment_plan(
+    disease_label: str,
+    is_healthy: bool,
+    ctx: dict[str, Any],
+    fr: bool,
+) -> tuple[str, list[str]]:
+    """Deterministic fallback treatment plan grounded in ANOMALY_GUIDANCE & live telemetry."""
+    zones = ctx.get("zones", [])
+    avg_hum = 0.0
+    if zones:
+        avg_hum = sum(
+            float((z.get("live_telemetry") or {}).get("air_humidity", 60.0))
+            for z in zones
+        ) / len(zones)
+
+    if is_healthy:
+        summary = (
+            f"Feuillage sain détecté ({disease_label}). Microclimat moyen à {avg_hum:.0f}% HR."
+            if fr
+            else f"Healthy foliage detected ({disease_label}). Average air humidity is {avg_hum:.0f}% RH."
+        )
+        steps = (
+            [
+                "Maintenir le programme d'irrigation et d'éclairage actuel.",
+                "Surveiller les nouvelles feuilles chaque semaine pour prévenir toute infection.",
+                f"Conserver une bonne aération autour de {avg_hum:.0f}% HR.",
+            ]
+            if fr
+            else [
+                "Maintain your current irrigation and lighting schedule.",
+                "Inspect new foliage weekly for early signs of stress or pests.",
+                f"Keep steady airflow around {avg_hum:.0f}% RH.",
+            ]
+        )
+        return summary, steps
+
+    guidance = _lookup_anomaly_guidance(disease_label)
+    summary = guidance or (
+        f"Signes détectés : {disease_label}. Intervenez rapidement pour limiter la propagation."
+        if fr
+        else f"Detected condition: {disease_label}. Act promptly to limit spread across nearby plants."
+    )
+    steps = (
+        [
+            f"Isoler ou marquer les plants présentant '{disease_label}' et retirer les feuilles très atteintes.",
+            f"Activer la ventilation pour abaisser l'humidité foliaire (actuellement {avg_hum:.0f}% HR).",
+            "Éviter l'arrosage par aspersion ; arroser uniquement au pied en matinée.",
+            "Désinfecter les outils après manipulation et réévaluer sous 48 h.",
+        ]
+        if fr
+        else [
+            f"Isolate affected plants showing '{disease_label}' and prune severely damaged leaves.",
+            f"Increase ventilation to reduce leaf wetness (currently {avg_hum:.0f}% RH).",
+            "Avoid overhead watering; irrigate only at the root zone in the morning.",
+            "Sanitize pruning tools after use and re-scan in 48 hours.",
+        ]
+    )
+    return summary, steps
+
+
+def generate_treatment_plan(
+    disease_label: str,
+    confidence: float = 0.85,
+    is_healthy: bool = False,
+    detections: list[dict[str, Any]] | None = None,
+    language: str = "fr",
+    zone_id: str | None = None,
+    store: DataStore | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Generate a tailored agronomic treatment plan from the LLM for a leaf scan."""
+    ds = store or get_datastore()
+    cfg = settings or get_settings()
+    ctx = _build_context_snapshot(ds, zone_id)
+    guidance = _lookup_anomaly_guidance(disease_label)
+    if guidance:
+        ctx["matched_disease_guidance"] = guidance
+
+    fr = language.lower().startswith("fr")
+    lang_label = "French" if fr else "English"
+    det_json = json.dumps(detections or [], ensure_ascii=False)
+
+    system_prompt = (
+        f"You are GreenCare AI Agronomist. Write a concise, practical treatment plan in {lang_label} "
+        f"for the scanned leaf diagnosis below, grounded in the live greenhouse telemetry.\n"
+        'Output ONLY a valid JSON object with keys "summary" (1-2 sentences string) and '
+        '"steps" (array of 3 to 5 concrete, actionable step strings).\n'
+        f"LIVE CONTEXT:\n{json.dumps(ctx, ensure_ascii=False)}"
+    )
+    user_prompt = (
+        f"Diagnosis: {disease_label} (confidence: {confidence * 100:.0f}%, healthy: {is_healthy})\n"
+        f"Detections: {det_json}\n"
+        "Return JSON with summary and steps."
+    )
+
+    summary = ""
+    steps: list[str] = []
+    provider = "local_agronomist"
+    mode = cfg.LLM_PROVIDER.lower().strip()
+
+    if mode in {"local", "auto"} and cfg.LOCAL_LLM_BASE_URL.strip():
+        base_url = cfg.LOCAL_LLM_BASE_URL.strip().rstrip("/")
+        url = f"{base_url}/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        if cfg.LOCAL_LLM_API_KEY.strip():
+            headers["Authorization"] = f"Bearer {cfg.LOCAL_LLM_API_KEY.strip()}"
+        try:
+            resp = httpx.post(
+                url,
+                json={
+                    "model": cfg.LOCAL_LLM_MODEL,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "temperature": 0.3,
+                    "max_tokens": 400,
+                },
+                headers=headers,
+                timeout=cfg.LOCAL_LLM_TIMEOUT_SECONDS,
+            )
+            resp.raise_for_status()
+            choices = resp.json().get("choices") or []
+            if choices:
+                raw = str((choices[0].get("message") or {}).get("content") or "")
+                summary, steps = _parse_treatment_plan_response(raw)
+                if steps:
+                    provider = f"lm_studio ({cfg.LOCAL_LLM_MODEL})"
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("Local LLM treatment plan failed: %s", exc)
+
+    if not steps and mode in {"gemini", "auto"} and cfg.GEMINI_API_KEY.strip():
+        if genai is not None and genai_types is not None:
+            try:
+                client = genai.Client(api_key=cfg.GEMINI_API_KEY)
+                resp = client.models.generate_content(
+                    model=cfg.GEMINI_MODEL,
+                    contents=user_prompt,
+                    config=genai_types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        temperature=0.3,
+                    ),
+                )
+                summary, steps = _parse_treatment_plan_response(resp.text or "")
+                if steps:
+                    provider = f"gemini ({cfg.GEMINI_MODEL})"
+            except Exception as exc:
+                logger.warning("Gemini treatment plan failed: %s", exc)
+
+    if not steps:
+        summary, steps = _build_fallback_treatment_plan(disease_label, is_healthy, ctx, fr=fr)
+
+    return {
+        "disease_label": disease_label,
+        "provider": provider,
+        "summary": summary,
+        "steps": steps,
+    }

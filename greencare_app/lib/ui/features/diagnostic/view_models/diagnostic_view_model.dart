@@ -58,7 +58,10 @@ class DiagnosticViewModel extends ChangeNotifier {
     }
   }
 
-  Future<void> analyseImage(Uint8List imageBytes) async {
+  Future<void> analyseImage(
+    Uint8List imageBytes, {
+    String lang = 'fr',
+  }) async {
     if (_isAnalysing) return;
     _previewBytes = imageBytes;
     _errorMessage = null;
@@ -70,6 +73,7 @@ class DiagnosticViewModel extends ChangeNotifier {
     try {
       final result = await _repo.analyse(
         imageBytes: imageBytes,
+        lang: lang,
         onStep: (step) {
           _currentStep = step;
           _notify();

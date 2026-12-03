@@ -29,6 +29,7 @@ class DiagnosticRepository {
   Future<LeafDiagnostic> analyse({
     required Uint8List imageBytes,
     required void Function(AnalysisStep step) onStep,
+    String lang = 'fr',
   }) async {
     onStep(AnalysisStep.upload);
     await Future<void>.delayed(stepDelay);
@@ -50,6 +51,44 @@ class DiagnosticRepository {
         ? YoloDecoder.treatmentFor(top.label)
         : const [TreatmentStep.keep, TreatmentStep.monitor];
 
+    List<String> llmSteps = const [];
+    String? llmSummary;
+    String? llmProvider;
+    final api = _api;
+    if (api != null && api.hasToken) {
+      try {
+        final plan = await api.fetchTreatmentPlan(
+          diseaseLabel: rawLabel,
+          confidence: confidence,
+          isHealthy: top?.isHealthy ?? true,
+          detections: detections
+              .map(
+                (d) => {
+                  'label': d.label,
+                  'confidence': d.confidence,
+                  'is_healthy': d.isHealthy,
+                },
+              )
+              .toList(),
+          language: lang,
+        );
+        final rawSteps = plan['steps'];
+        if (rawSteps is List) {
+          llmSteps = rawSteps
+              .map((s) => s.toString().trim())
+              .where((s) => s.isNotEmpty)
+              .toList();
+        }
+        final summary = plan['summary']?.toString().trim();
+        if (summary != null && summary.isNotEmpty) {
+          llmSummary = summary;
+        }
+        llmProvider = plan['provider']?.toString();
+      } catch (_) {
+        // Fall back to local TreatmentStep guidance when offline/unreachable.
+      }
+    }
+
     final result = LeafDiagnostic(
       id: 'diag-${_seq++}',
       disease: disease,
@@ -63,10 +102,12 @@ class DiagnosticRepository {
       imageWidth: outcome.imageWidth,
       imageHeight: outcome.imageHeight,
       modelName: outcome.modelName,
+      llmSteps: llmSteps,
+      llmSummary: llmSummary,
+      llmProvider: llmProvider,
     );
     _history.insert(0, result);
 
-    final api = _api;
     if (api != null &&
         api.hasToken &&
         top != null &&

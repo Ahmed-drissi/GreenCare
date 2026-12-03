@@ -12,7 +12,11 @@ from pydantic import BaseModel, Field
 
 from app.core.firebase import DataStore, get_datastore
 from app.core.security import AuthenticatedUser, get_current_user
-from app.services.llm_agent import chat_with_agronomist, stream_chat_with_agronomist
+from app.services.llm_agent import (
+    chat_with_agronomist,
+    generate_treatment_plan,
+    stream_chat_with_agronomist,
+)
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 
@@ -21,6 +25,15 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     zone_id: str | None = None
     conversation_id: str | None = None
+
+
+class TreatmentPlanRequest(BaseModel):
+    disease_label: str = Field(min_length=1, max_length=200)
+    confidence: float = Field(default=0.85, ge=0.0, le=1.0)
+    is_healthy: bool = False
+    detections: list[dict[str, Any]] = Field(default_factory=list)
+    language: str = "fr"
+    zone_id: str | None = None
 
 
 @router.post("/chat")
@@ -76,3 +89,21 @@ def list_user_conversations(
     """List saved chat conversations for the authenticated user."""
     convs = store.list_conversations(user.uid)
     return {"count": len(convs), "items": convs}
+
+
+@router.post("/treatment-plan")
+def assistant_treatment_plan(
+    body: TreatmentPlanRequest,
+    _: AuthenticatedUser = Depends(get_current_user),
+    store: DataStore = Depends(get_datastore),
+) -> dict[str, Any]:
+    """Generate an LLM-backed agronomic treatment plan for a leaf scan."""
+    return generate_treatment_plan(
+        disease_label=body.disease_label,
+        confidence=body.confidence,
+        is_healthy=body.is_healthy,
+        detections=body.detections,
+        language=body.language,
+        zone_id=body.zone_id,
+        store=store,
+    )
