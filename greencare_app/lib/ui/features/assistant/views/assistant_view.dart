@@ -894,11 +894,7 @@ class _AssistantActivityIndicatorState
                     color: c.accent,
                   ),
                   const SizedBox(width: Gap.xs + 2),
-                  Expanded(
-                    child: act.isStreaming
-                        ? Shimmer(child: headerText)
-                        : headerText,
-                  ),
+                  Expanded(child: headerText),
                   if (hasDetails) ...[
                     const SizedBox(width: Gap.xs),
                     AnimatedRotation(
