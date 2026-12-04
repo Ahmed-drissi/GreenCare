@@ -1,0 +1,31 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+*firebase-adminsdk*.json
+serviceAccountKey.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+
+# Node / Web
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Flutter / Android / iOS build outputs
+**/build/
+**/.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+greencare_app/android/local.properties
