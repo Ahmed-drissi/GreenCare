@@ -122,3 +122,32 @@ export interface ChatResponse {
   tool_calls: Array<Record<string, unknown>>;
   action_suggested: Record<string, unknown> | null;
 }
+
+export type RfidCardStatus = "AUTHORIZED" | "UNRECOGNIZED" | "BLOCKED";
+
+export interface RfidLastScan {
+  uid: string;
+  name: string;
+  status: RfidCardStatus;
+  granted: boolean;
+  zone_id: string;
+  timestamp: number;
+}
+
+export interface RfidCard {
+  uid: string;
+  name: string;
+  status: RfidCardStatus;
+  allowed_zones?: Record<string, boolean>;
+  first_seen: number;
+  last_seen: number;
+}
+
+export interface AccessZone {
+  id: string;
+  name: string;
+  description?: string;
+  is_active: boolean;
+  created_at: number;
+  updated_at: number;
+}

@@ -7,6 +7,10 @@
     },
     "actuators": {
       ".read": "auth != null"
+    },
+    "greencare": {
+      ".read": "auth != null",
+      ".write": "auth != null"
     }
   }
 }

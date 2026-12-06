@@ -4,6 +4,7 @@ import {
   Activity,
   BrainCircuit,
   History,
+  KeyRound,
   LogOut,
   Menu,
   Moon,
@@ -13,12 +14,14 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
+import { RfidScanAlertBanner } from "@/components/RfidScanAlertBanner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
   { to: "/", label: "Live Supervision", icon: Activity, end: true },
+  { to: "/rfid", label: "RFID & Zones", icon: KeyRound, end: false },
   { to: "/history", label: "History & Export", icon: History, end: false },
   { to: "/users", label: "User Management", icon: Users, end: false },
   { to: "/predictions", label: "ML & Anomalies", icon: BrainCircuit, end: false },
@@ -168,7 +171,10 @@ export const DashboardLayout: React.FC<{ children: React.ReactNode }> = ({ child
           </Button>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
+        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">
+          <RfidScanAlertBanner />
+          {children}
+        </main>
       </div>
     </div>
   );

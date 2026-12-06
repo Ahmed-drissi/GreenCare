@@ -23,3 +23,14 @@ export function formatShortTime(ts: number): string {
     minute: "2-digit",
   });
 }
+
+export function formatMsTime(ms?: number): string {
+  if (!ms) return "--";
+  return new Date(ms).toLocaleString(undefined, {
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}

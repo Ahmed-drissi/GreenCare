@@ -8,6 +8,7 @@ import { Supervision } from "@/pages/Supervision";
 import { History } from "@/pages/History";
 import { UserManagement } from "@/pages/UserManagement";
 import { Predictions } from "@/pages/Predictions";
+import { RfidAccessManagement } from "@/pages/RfidAccessManagement";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -69,6 +70,14 @@ export const App: React.FC = () => {
               element={
                 <AdminRoute>
                   <Predictions />
+                </AdminRoute>
+              }
+            />
+            <Route
+              path="/rfid"
+              element={
+                <AdminRoute>
+                  <RfidAccessManagement />
                 </AdminRoute>
               }
             />
