@@ -1121,3 +1121,67 @@ def test_suggestions_endpoint_and_persistence(client, monkeypatch: pytest.Monkey
         "Vérifier ventilation",
         "État du réservoir",
     ]
+
+
+def test_raw_soil_moisture_transformation_and_predictor(client):
+    from app.core.firebase import (
+        _normalize_live_reading,
+        raw_soil_to_moisture_percent,
+        raw_soil_to_status,
+    )
+    from app.services.ml_predictor import get_water_predictor
+
+    # Raw 0..4095 -> percentage (100..0) and Dry/Wet (threshold > 2800)
+    assert raw_soil_to_moisture_percent(0) == 100.0
+    assert raw_soil_to_moisture_percent(4095) == 0.0
+    assert raw_soil_to_status(3200) == "Dry"
+    assert raw_soil_to_status(1200) == "Wet"
+
+    dry_norm = _normalize_live_reading({
+        "zone_id": "zone_1",
+        "sensors": {
+            "temperature_c": 26.0,
+            "humidity_percent": 55.0,
+            "soil_moisture_raw": 3500,
+            "rain_status": "No Rain",
+            "gas_status": "Clean Air",
+            "light_status": "Bright",
+        },
+        "last_updated": 1700000000000,
+    })
+    assert dry_norm["soil_status"] == "Dry"
+    assert dry_norm["soil_moisture_raw"] == 3500
+    assert abs(dry_norm["soil_moisture"] - raw_soil_to_moisture_percent(3500)) < 0.01
+
+    wet_norm = _normalize_live_reading({
+        "zone_id": "zone_1",
+        "sensors": {
+            "temperature_c": 26.0,
+            "humidity_percent": 55.0,
+            "soil_moisture_raw": 800,
+            "rain_status": "No Rain",
+            "gas_status": "Clean Air",
+            "light_status": "Bright",
+        },
+        "last_updated": 1700000000000,
+    })
+    assert wet_norm["soil_status"] == "Wet"
+    assert wet_norm["soil_moisture_raw"] == 800
+    assert abs(wet_norm["soil_moisture"] - raw_soil_to_moisture_percent(800)) < 0.01
+
+    _, store = client
+    predictor = get_water_predictor()
+    forecast = {
+        "source": "test",
+        "days": [
+            {"date": "2026-12-06", "temp_max_c": 29.0, "precipitation_mm": 0.0, "et0_mm": 4.2},
+        ],
+    }
+
+    store.set_live_telemetry("zone_1", dry_norm)
+    dry_pred = predictor.predict_water_need("zone_1", forecast, store=store)
+
+    store.set_live_telemetry("zone_1", wet_norm)
+    wet_pred = predictor.predict_water_need("zone_1", forecast, store=store)
+
+    assert dry_pred["today_recommended_ml"] > wet_pred["today_recommended_ml"]

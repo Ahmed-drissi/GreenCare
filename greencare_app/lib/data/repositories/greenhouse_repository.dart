@@ -998,16 +998,31 @@ class GreenhouseRepository extends ChangeNotifier {
                   ? 2200.0
                   : 300.0);
 
+      final rawSoil =
+          (sensors?['soil_moisture_raw'] ?? nestedLive['soil_moisture_raw'])
+              as num?;
       final soilStatusRaw =
           (sensors?['soil_status'] ?? nestedLive['soil_status'] ?? '')
               .toString()
               .trim();
       final SoilStatus soilStatus;
       final double moisture;
-      if (soilStatusRaw.isNotEmpty) {
+      if (rawSoil != null) {
+        final clamped = rawSoil.toDouble().clamp(0.0, 4095.0);
+        moisture =
+            (nestedLive['soil_moisture'] as num?)?.toDouble() ??
+            ((1.0 - (clamped / 4095.0)) * 100.0);
+        soilStatus = soilStatusRaw.isNotEmpty
+            ? (soilStatusRaw.toLowerCase().contains('dry')
+                  ? SoilStatus.dry
+                  : SoilStatus.wet)
+            : (clamped > 2800.0 ? SoilStatus.dry : SoilStatus.wet);
+      } else if (soilStatusRaw.isNotEmpty) {
         final isDry = soilStatusRaw.toLowerCase().contains('dry');
         soilStatus = isDry ? SoilStatus.dry : SoilStatus.wet;
-        moisture = isDry ? 20.0 : 75.0;
+        moisture =
+            (nestedLive['soil_moisture'] as num?)?.toDouble() ??
+            (isDry ? 20.0 : 75.0);
       } else {
         moisture = (nestedLive['soil_moisture'] as num?)?.toDouble() ?? 50.0;
         soilStatus = moisture < 45 ? SoilStatus.dry : SoilStatus.wet;

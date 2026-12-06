@@ -11,7 +11,7 @@ from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.model_selection import train_test_split
 
-from app.core.firebase import DataStore, get_datastore
+from app.core.firebase import DataStore, get_datastore, raw_soil_to_moisture_percent
 
 FEATURE_NAMES = [
     "soil_moisture_pct",
@@ -107,7 +107,10 @@ class WaterNeedPredictor:
         is_adult = 1.0 if stage == "ADULT" else 0.0
         plant_count = float(zone_meta.get("plant_count", 12))
 
-        soil_m = float(telemetry.get("soil_moisture", 45.0))
+        if telemetry.get("soil_moisture_raw") is not None:
+            soil_m = raw_soil_to_moisture_percent(float(telemetry["soil_moisture_raw"]))
+        else:
+            soil_m = float(telemetry.get("soil_moisture", 45.0))
         air_temp = float(telemetry.get("temperature", 24.5))
         air_hum = float(telemetry.get("air_humidity", 62.0))
         tank_level = float(telemetry.get("water_tank_level", 80.0))

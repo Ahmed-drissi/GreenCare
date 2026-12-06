@@ -387,6 +387,27 @@ def _build_seed_state(settings: Settings) -> dict[str, Any]:
     }
 
 
+SOIL_RAW_MAX = 4095.0
+SOIL_DRY_RAW_THRESHOLD = 2800.0
+
+
+def raw_soil_to_moisture_percent(raw_value: float) -> float:
+    """Convert ESP32 12-bit ADC soil reading (0=wet, 4095=dry) to moisture % (0-100)."""
+    clamped = max(0.0, min(SOIL_RAW_MAX, float(raw_value)))
+    return round((1.0 - (clamped / SOIL_RAW_MAX)) * 100.0, 2)
+
+
+def raw_soil_to_status(raw_value: float) -> str:
+    """Classify ESP32 raw soil ADC reading into 'Dry' or 'Wet'."""
+    return "Dry" if float(raw_value) > SOIL_DRY_RAW_THRESHOLD else "Wet"
+
+
+def moisture_percent_to_raw_soil(moisture_pct: float) -> int:
+    """Convert soil moisture % (0-100) to equivalent ESP32 12-bit ADC reading (0-4095)."""
+    clamped = max(0.0, min(100.0, float(moisture_pct)))
+    return int(round((1.0 - (clamped / 100.0)) * SOIL_RAW_MAX))
+
+
 def _normalize_live_reading(raw: Any) -> dict[str, Any]:
     """Normalize either flat telemetry or ESP32 nested telemetry into flat fields."""
     if not isinstance(raw, dict):
@@ -396,18 +417,32 @@ def _normalize_live_reading(raw: Any) -> dict[str, Any]:
     sensors = raw.get("sensors")
     if not isinstance(sensors, dict):
         out = dict(raw)
+        if out.get("soil_moisture_raw") is not None:
+            raw_val = float(out["soil_moisture_raw"])
+            out["soil_moisture"] = raw_soil_to_moisture_percent(raw_val)
+            out["soil_status"] = raw_soil_to_status(raw_val)
+        elif not out.get("soil_status") and out.get("soil_moisture") is not None:
+            out["soil_status"] = "Dry" if float(out["soil_moisture"]) < 45.0 else "Wet"
         lu = out.get("last_updated", 0)
         if isinstance(lu, (int, float)) and lu > 10**12:
             out["last_updated"] = int(lu // 1000)
         return out
 
-    soil_status_raw = str(sensors.get("soil_status", "")).strip()
-    if soil_status_raw:
-        soil_status = "Dry" if "dry" in soil_status_raw.lower() else "Wet"
-        soil_m = float(sensors.get("soil_moisture_percent", 20.0 if soil_status == "Dry" else 75.0))
+    raw_soil = sensors.get("soil_moisture_raw")
+    soil_raw_int: int | None = None
+    if raw_soil is not None:
+        soil_raw_val = float(raw_soil)
+        soil_raw_int = int(round(max(0.0, min(SOIL_RAW_MAX, soil_raw_val))))
+        soil_m = raw_soil_to_moisture_percent(soil_raw_val)
+        soil_status = raw_soil_to_status(soil_raw_val)
     else:
-        soil_m = float(sensors.get("soil_moisture_percent", 50.0))
-        soil_status = "Dry" if soil_m < 45.0 else "Wet"
+        soil_status_raw = str(sensors.get("soil_status", "")).strip()
+        if soil_status_raw:
+            soil_status = "Dry" if "dry" in soil_status_raw.lower() else "Wet"
+            soil_m = float(sensors.get("soil_moisture_percent", 20.0 if soil_status == "Dry" else 75.0))
+        else:
+            soil_m = float(sensors.get("soil_moisture_percent", 50.0))
+            soil_status = "Dry" if soil_m < 45.0 else "Wet"
 
     temp = float(sensors.get("temperature_c", 0.0))
     hum = float(sensors.get("humidity_percent", 0.0))
@@ -436,6 +471,7 @@ def _normalize_live_reading(raw: Any) -> dict[str, Any]:
         "gas_status": gas_status,
         "light_status": light_status,
         "soil_moisture": soil_m,
+        **({"soil_moisture_raw": soil_raw_int} if soil_raw_int is not None else {}),
         "temperature": temp,
         "air_humidity": hum,
         "luminosity": float(raw.get("luminosity", lux)),
@@ -533,6 +569,7 @@ def format_esp_telemetry_payload(
         "sensors": {
             "temperature_c": round(temperature, 1),
             "humidity_percent": round(air_humidity, 1),
+            "soil_moisture_raw": moisture_percent_to_raw_soil(soil_moisture),
             "soil_status": soil_status,
             "rain_status": "Rain" if rain else "No Rain",
             "gas_status": "Gas Detected" if co_level >= 100.0 else "Clean Air",

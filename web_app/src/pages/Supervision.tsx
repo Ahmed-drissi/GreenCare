@@ -64,14 +64,28 @@ function parseRtdbZonesSnapshot(
 
     const sensors = live.sensors;
     if (sensors && typeof sensors === "object") {
+      const hasRawSoil =
+        sensors.soil_moisture_raw !== undefined && sensors.soil_moisture_raw !== null;
+      const soilRawClamped = hasRawSoil
+        ? Math.max(0, Math.min(4095, Number(sensors.soil_moisture_raw)))
+        : null;
       const soilStatusRaw = String(sensors.soil_status || "").trim();
-      const soilStatus = soilStatusRaw
-        ? soilStatusRaw.toLowerCase().includes("dry")
-          ? "Dry"
-          : "Wet"
-        : Number(sensors.soil_moisture_percent ?? 50) < 45
-          ? "Dry"
-          : "Wet";
+      const soilStatus =
+        soilRawClamped !== null
+          ? soilRawClamped > 2800
+            ? "Dry"
+            : "Wet"
+          : soilStatusRaw
+            ? soilStatusRaw.toLowerCase().includes("dry")
+              ? "Dry"
+              : "Wet"
+            : Number(sensors.soil_moisture_percent ?? 50) < 45
+              ? "Dry"
+              : "Wet";
+      const soilMoisturePct =
+        soilRawClamped !== null
+          ? Math.round((1 - soilRawClamped / 4095) * 10000) / 100
+          : Number(sensors.soil_moisture_percent ?? (soilStatus === "Dry" ? 20 : 75));
       const rainStatus = String(sensors.rain_status || "No Rain");
       const rainStr = rainStatus.toLowerCase();
       const gasStatus = String(sensors.gas_status || "Clean Air");
@@ -81,10 +95,11 @@ function parseRtdbZonesSnapshot(
       const lux = lightStr.includes("bright") ? 6500 : lightStr.includes("dim") || lightStr.includes("mod") ? 2200 : 300;
       live_telemetry[zid] = {
         soil_status: soilStatus,
+        ...(soilRawClamped !== null ? { soil_moisture_raw: Math.round(soilRawClamped) } : {}),
         rain_status: rainStatus,
         gas_status: gasStatus,
         light_status: lightStatus,
-        soil_moisture: Number(sensors.soil_moisture_percent ?? (soilStatus === "Dry" ? 20 : 75)),
+        soil_moisture: soilMoisturePct,
         temperature: Number(sensors.temperature_c ?? 0),
         air_humidity: Number(sensors.humidity_percent ?? 0),
         luminosity: Number(live.luminosity ?? lux),

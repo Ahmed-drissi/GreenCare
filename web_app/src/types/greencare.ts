@@ -10,6 +10,7 @@ export interface ZoneMeta {
 
 export interface LiveTelemetryReading {
   soil_status?: string;
+  soil_moisture_raw?: number;
   rain_status?: string;
   gas_status?: string;
   light_status?: string;
@@ -63,6 +64,7 @@ export interface TelemetryHistoryRecord {
   zone_id: string;
   timestamp: number;
   soil_status?: string;
+  soil_moisture_raw?: number;
   rain_status?: string;
   gas_status?: string;
   light_status?: string;
