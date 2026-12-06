@@ -221,6 +221,11 @@ export const Predictions: React.FC = () => {
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant="default">{prediction.zone_name}</Badge>
+                    {prediction.species && (
+                      <Badge variant="secondary">
+                        {prediction.species} ({prediction.plant_count})
+                      </Badge>
+                    )}
                     <Badge variant="secondary">{prediction.growth_stage}</Badge>
                     <Badge variant="water">Source: {prediction.weather_source}</Badge>
                   </div>

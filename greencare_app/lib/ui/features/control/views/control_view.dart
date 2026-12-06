@@ -213,7 +213,7 @@ class _WateringControlPanel extends StatelessWidget {
                     dotColor: _bandColor(z.band, c),
                     onTap: isWatering ? null : () => onSelectZone(z.id),
                     label:
-                        '${l10n.zoneLabel(z.code)} · ${l10n.species(z.species)} (${l10n.soilStatusLabel(z.soilStatus)})',
+                        '${l10n.zoneLabel(z.code)} · ${l10n.zoneSpecies(z)} (${l10n.soilStatusLabel(z.soilStatus)})',
                   ),
               ],
             ),

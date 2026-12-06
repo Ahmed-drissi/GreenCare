@@ -455,7 +455,7 @@ class _ActiveWateringStrip extends StatelessWidget {
     final session = gh.watering!;
     final zone = gh.zoneById(session.zoneId);
     final target = zone != null
-        ? '${l10n.zoneLabel(zone.code)} · ${l10n.species(zone.species)}'
+        ? '${l10n.zoneLabel(zone.code)} · ${l10n.zoneSpecies(zone)}'
         : gh.name;
     final tone = session.isEmergency ? Tone.critical : Tone.water;
 
@@ -708,7 +708,7 @@ class _MicroclimatePanel extends StatelessWidget {
                       key: Key('microclimate_zone_${z.id}'),
                       selected: z.id == selectedZone?.id,
                       onTap: () => vm.selectMicroclimateZone(z.id),
-                      label: '${l10n.zoneLabel(z.code)} · ${l10n.species(z.species)}',
+                      label: '${l10n.zoneLabel(z.code)} · ${l10n.zoneSpecies(z)}',
                     ),
                 ],
               ),
@@ -1053,12 +1053,12 @@ class _GreenhouseBlueprintPanelState extends State<_GreenhouseBlueprintPanel>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${l10n.zoneLabel(selectedZone.code)} · ${l10n.species(selectedZone.species)}',
+                        '${l10n.zoneLabel(selectedZone.code)} · ${l10n.zoneSpecies(selectedZone)}',
                         style: text.titleSmall,
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${l10n.stage(selectedZone.stage)} · ${l10n.lightToday(selectedZone.lightHoursToday.toStringAsFixed(1), selectedZone.stage.photoperiodHours)}',
+                        '${l10n.stage(selectedZone.stage)} · ${l10n.lightToday(selectedZone.lightHoursToday.toStringAsFixed(1), selectedZone.targetPhotoperiodHours)}',
                         style: text.bodySmall,
                       ),
                     ],
@@ -2124,7 +2124,7 @@ class _ZoneBentoTile extends StatelessWidget {
       MoistureBand.optimal => Tone.accent,
       MoistureBand.saturated => Tone.water,
     };
-    final targetHours = zone.stage.photoperiodHours;
+    final targetHours = zone.targetPhotoperiodHours;
     final lightRatio = (zone.lightHoursToday / targetHours).clamp(0.0, 1.0);
     final advice = _computeWaterAdvice(zone);
     final activeSession = watering;
@@ -2136,7 +2136,7 @@ class _ZoneBentoTile extends StatelessWidget {
     return Pressable(
       onTap: () => _showZoneDetailSheet(context, zone.id),
       borderRadius: BorderRadius.circular(Radii.xl),
-      semanticLabel: '${l10n.zoneLabel(zone.code)} ${l10n.species(zone.species)}',
+      semanticLabel: '${l10n.zoneLabel(zone.code)} ${l10n.zoneSpecies(zone)}',
       child: Panel(
         padding: const EdgeInsets.all(Gap.lg),
         borderColor: wateringThisZone || rainWateringThisZone
@@ -2199,7 +2199,7 @@ class _ZoneBentoTile extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${l10n.species(zone.species)} · ${l10n.potsCount(zone.potCount)}',
+                        '${l10n.zoneSpecies(zone)} · ${l10n.potsCount(zone.potCount)}',
                         style: text.titleSmall,
                       ),
                       const SizedBox(height: 4),
@@ -2457,6 +2457,7 @@ class _SpeciesPainter extends CustomPainter {
         canvas.drawOval(rect, stroke);
       case PlantSpecies.basil:
       case PlantSpecies.lettuce:
+      case PlantSpecies.other:
         // Twin symmetrical botanical leaves
         final left = Path()
           ..moveTo(w * 0.5, h * 0.80)
@@ -2520,18 +2521,56 @@ class _ZoneWaterAdvice {
 }
 
 _ZoneWaterAdvice _computeWaterAdvice(Zone zone) {
-  final (minOpt, maxOpt, ideal, baseMl) = switch (zone.species) {
-    PlantSpecies.tomato => (55, 72, 64, 420.0),
-    PlantSpecies.basil => (45, 65, 56, 220.0),
-    PlantSpecies.lettuce => (55, 75, 65, 260.0),
-    PlantSpecies.strawberry => (50, 70, 60, 300.0),
-    PlantSpecies.pepper => (50, 70, 62, 360.0),
-  };
+  final dbStage = zone.activeStageProfile;
+  final (int minOpt, int maxOpt, int ideal, double stageWaterMl) = dbStage != null
+      ? (
+          dbStage.optimalMoistureMin.round(),
+          dbStage.optimalMoistureMax.round(),
+          dbStage.targetMoisturePct.round(),
+          dbStage.waterMlPerPlant,
+        )
+      : switch (zone.species) {
+          PlantSpecies.tomato => (
+              55,
+              72,
+              64,
+              zone.stage == GrowthStage.seedling ? 294.0 : 420.0,
+            ),
+          PlantSpecies.basil => (
+              45,
+              65,
+              56,
+              zone.stage == GrowthStage.seedling ? 154.0 : 220.0,
+            ),
+          PlantSpecies.lettuce => (
+              55,
+              75,
+              65,
+              zone.stage == GrowthStage.seedling ? 182.0 : 260.0,
+            ),
+          PlantSpecies.strawberry => (
+              50,
+              70,
+              60,
+              zone.stage == GrowthStage.seedling ? 210.0 : 300.0,
+            ),
+          PlantSpecies.pepper => (
+              50,
+              70,
+              62,
+              zone.stage == GrowthStage.seedling ? 252.0 : 360.0,
+            ),
+          PlantSpecies.other => (
+              50,
+              70,
+              60,
+              zone.stage == GrowthStage.seedling ? 220.0 : 340.0,
+            ),
+        };
 
-  final stageFactor = zone.stage == GrowthStage.seedling ? 0.70 : 1.00;
   final deficit = (ideal - zone.soilMoisture).clamp(0.0, 55.0);
 
-  if (zone.soilMoisture > 75 || deficit <= 3.5) {
+  if (zone.soilMoisture > maxOpt + 5 || deficit <= 3.5) {
     return _ZoneWaterAdvice(
       mlPerPot: 0,
       totalLiters: 0,
@@ -2543,7 +2582,7 @@ _ZoneWaterAdvice _computeWaterAdvice(Zone zone) {
   }
 
   final mlPerPot =
-      ((deficit / 30.0) * baseMl * stageFactor).clamp(45.0, 480.0).round();
+      ((deficit / 30.0) * stageWaterMl).clamp(45.0, 650.0).round();
   final totalLiters = (mlPerPot * zone.potCount) / 1000.0;
   final recSeconds = deficit > 18 ? 45 : (deficit > 9 ? 30 : 20);
 
@@ -2589,7 +2628,7 @@ class _ZoneDetailSheet extends StatelessWidget {
       MoistureBand.saturated => Tone.water,
     };
     final bandColor = bandTone.fg(c);
-    final targetHours = zone.stage.photoperiodHours;
+    final targetHours = zone.targetPhotoperiodHours;
     final lightRatio = (zone.lightHoursToday / targetHours).clamp(0.0, 1.0);
     final activeWatering = gh.watering;
     final wateringThisZone = activeWatering != null &&
@@ -2668,7 +2707,7 @@ class _ZoneDetailSheet extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${l10n.species(zone.species)} · ${l10n.potsCount(zone.potCount)}',
+                      '${l10n.zoneSpecies(zone)} · ${l10n.potsCount(zone.potCount)}',
                       style: text.titleLarge,
                     ),
                   ],
@@ -2956,12 +2995,14 @@ class _ZoneDetailSheet extends StatelessWidget {
                   options: [
                     SegmentOption(
                       value: GrowthStage.seedling,
-                      label: '${l10n.stageChild} · 16h',
+                      label:
+                          '${l10n.stageChild} · ${zone.plantProfile?.child.photoperiodHours ?? GrowthStage.seedling.photoperiodHours}h',
                       icon: PhosphorIconsRegular.plant,
                     ),
                     SegmentOption(
                       value: GrowthStage.adult,
-                      label: '${l10n.stageAdult} · 14h',
+                      label:
+                          '${l10n.stageAdult} · ${zone.plantProfile?.adult.photoperiodHours ?? GrowthStage.adult.photoperiodHours}h',
                       icon: PhosphorIconsRegular.leaf,
                     ),
                   ],
@@ -2994,13 +3035,17 @@ class _ZoneDetailSheet extends StatelessWidget {
                 Meter(value: lightRatio, color: c.accent, height: 6),
                 const SizedBox(height: Gap.sm),
                 Text(
-                  zone.stage == GrowthStage.seedling
+                  zone.activeStageProfile != null
                       ? (isEn
-                          ? 'Seedling profile: gentler irrigation (-30% volume) & extended 16h LED photoperiod.'
-                          : 'Profil Enfant : arrosage modéré (-30 % de volume) et photopériode LED prolongée à 16 h.')
-                      : (isEn
-                          ? 'Adult profile: full canopy water allowance & balanced 14h LED photoperiod.'
-                          : 'Profil Adulte : apport complet pour le feuillage mature et photopériode LED de 14 h.'),
+                          ? '${l10n.zoneSpecies(zone)} (${zone.stage == GrowthStage.seedling ? "Child" : "Adult"}): ${zone.activeStageProfile!.waterMlPerPlant.round()} mL/plant · Optimal ${zone.activeStageProfile!.optimalMoistureMin.round()}–${zone.activeStageProfile!.optimalMoistureMax.round()}% moisture · ${zone.activeStageProfile!.optimalTempMinC.round()}–${zone.activeStageProfile!.optimalTempMaxC.round()}°C · ${targetHours}h LED.'
+                          : '${l10n.zoneSpecies(zone)} (${zone.stage == GrowthStage.seedling ? "Enfant" : "Adulte"}) : ${zone.activeStageProfile!.waterMlPerPlant.round()} mL/plante · Humidité opt. ${zone.activeStageProfile!.optimalMoistureMin.round()}–${zone.activeStageProfile!.optimalMoistureMax.round()}% · ${zone.activeStageProfile!.optimalTempMinC.round()}–${zone.activeStageProfile!.optimalTempMaxC.round()}°C · LED ${targetHours}h.')
+                      : (zone.stage == GrowthStage.seedling
+                          ? (isEn
+                              ? 'Seedling profile: gentler irrigation (-30% volume) & extended 16h LED photoperiod.'
+                              : 'Profil Enfant : arrosage modéré (-30 % de volume) et photopériode LED prolongée à 16 h.')
+                          : (isEn
+                              ? 'Adult profile: full canopy water allowance & balanced 14h LED photoperiod.'
+                              : 'Profil Adulte : apport complet pour le feuillage mature et photopériode LED de 14 h.')),
                   style: text.bodySmall,
                 ),
               ],

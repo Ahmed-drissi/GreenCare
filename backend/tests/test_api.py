@@ -1185,3 +1185,77 @@ def test_raw_soil_moisture_transformation_and_predictor(client):
     wet_pred = predictor.predict_water_need("zone_1", forecast, store=store)
 
     assert dry_pred["today_recommended_ml"] > wet_pred["today_recommended_ml"]
+
+
+def test_plant_profiles_from_hf_and_zone_management(client):
+    tc, _ = client
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    # 1. Plant profiles endpoint exposes all JK-TK/PlantDiseaseDetection plant types
+    plants_resp = tc.get("/api/v1/telemetry/plants", headers=headers)
+    assert plants_resp.status_code == 200
+    plants_body = plants_resp.json()
+    assert plants_body["source_model"] == "JK-TK/PlantDiseaseDetection"
+    assert plants_body["count"] >= 30
+    names = {item["name"] for item in plants_body["items"]}
+    assert {"Tomato", "Corn", "Cassava", "Bell Pepper", "Cucumber", "Strawberry"}.issubset(names)
+
+    tomato = next(item for item in plants_body["items"] if item["name"] == "Tomato")
+    assert tomato["adult"]["water_ml_per_plant"] > tomato["child"]["water_ml_per_plant"]
+    assert tomato["child"]["photoperiod_hours"] >= tomato["adult"]["photoperiod_hours"]
+
+    # 2. Admin upsert zone with plant type, plant count, and stage persists in DB
+    upsert_resp = tc.put(
+        "/api/v1/admin/zones/zone_5",
+        headers=headers,
+        json={
+            "name": "Zone 5 Corn Bay",
+            "description": "High-canopy sweet corn",
+            "species": "Corn",
+            "plant_count": 22,
+            "growth_stage": "ADULT",
+            "is_active": True,
+        },
+    )
+    assert upsert_resp.status_code == 200
+    z5 = upsert_resp.json()["zone"]
+    assert z5["species_name"] == "Corn"
+    assert z5["plant_count"] == 22
+    assert z5["growth_stage"] == "ADULT"
+    assert z5["plant_profile"]["name"] == "Corn"
+
+    # 3. Stage PATCH persists CHILD/ADULT update for zone
+    stage_resp = tc.patch(
+        "/api/v1/telemetry/zones/zone_5/stage",
+        headers=headers,
+        json={"growth_stage": "CHILD"},
+    )
+    assert stage_resp.status_code == 200
+    assert stage_resp.json()["zone"]["growth_stage"] == "CHILD"
+
+    # 4. Water predictor uses zone plant count & DB child/adult stage profile
+    child_pred = tc.post(
+        "/api/v1/ml/predict-water-need",
+        headers=headers,
+        json={"zone_id": "zone_5", "growth_stage": "CHILD", "execute_now": False},
+    )
+    adult_pred = tc.post(
+        "/api/v1/ml/predict-water-need",
+        headers=headers,
+        json={"zone_id": "zone_5", "growth_stage": "ADULT", "execute_now": False},
+    )
+    assert child_pred.status_code == 200 and adult_pred.status_code == 200
+    assert adult_pred.json()["species"] == "Corn"
+    assert adult_pred.json()["plant_count"] == 22
+    assert adult_pred.json()["today_recommended_ml"] > child_pred.json()["today_recommended_ml"]
+
+    # 5. Admin regenerate endpoint generates & saves custom/HF profiles
+    gen_resp = tc.post(
+        "/api/v1/admin/plants/generate",
+        headers=headers,
+        json={"use_llm": False, "plant_type": "Spinach"},
+    )
+    assert gen_resp.status_code == 200
+    assert gen_resp.json()["items"][0]["name"] == "Spinach"

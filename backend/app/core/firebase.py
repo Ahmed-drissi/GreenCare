@@ -602,6 +602,7 @@ class DataStore:
                 self._load_or_seed_local()
         else:
             self._load_or_seed_local()
+        self.ensure_plant_profiles_seeded()
 
     @property
     def mode(self) -> str:
@@ -658,6 +659,13 @@ class DataStore:
                     zone_acts=acts,
                 )
                 zones_ref.child(zid).set({
+                    "id": zid,
+                    "name": zdoc.get("name", zid),
+                    "location": zdoc.get("location", "Serre Chott Mariem"),
+                    "species": zdoc.get("species", "Tomato"),
+                    "growth_stage": zdoc.get("growth_stage", "CHILD"),
+                    "plant_count": zdoc.get("plant_count", 10),
+                    "is_active": True,
                     "live": live_payload,
                     "actuator_modes": dict(_DEFAULT_ACTUATOR_MODES),
                 })
@@ -686,6 +694,7 @@ class DataStore:
         with self._lock:
             self._state = _build_seed_state(self.settings)
             self._persist_local()
+        self.ensure_plant_profiles_seeded()
 
     # ------------------------------------------------------------------ RTDB
 
@@ -886,44 +895,241 @@ class DataStore:
     # --------------------------------------------------------------- Firestore
 
     @staticmethod
-    def _normalize_zone_meta(zone_id: str, raw: dict[str, Any]) -> dict[str, Any]:
+    def _normalize_zone_meta(
+        zone_id: str,
+        raw: dict[str, Any],
+        plant_profile: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        from app.services.plant_catalog import resolve_plant_name
+
         live = raw.get("live") if isinstance(raw.get("live"), dict) else {}
         created_raw = raw.get("created_at") or live.get("last_updated") or int(time.time())
         created_sec = int(created_raw // 1000) if isinstance(created_raw, (int, float)) and created_raw > 10**12 else int(created_raw or time.time())
-        return {
+        raw_species = str(raw.get("species") or "").strip()
+        species_display = resolve_plant_name(raw_species) if raw_species else "Tomato"
+        raw_count = raw.get("plant_count")
+        try:
+            plant_count = max(1, int(raw_count)) if raw_count is not None else 10
+        except (TypeError, ValueError):
+            plant_count = 10
+        stage = str(raw.get("growth_stage") or "CHILD").strip().upper()
+        if stage not in ("CHILD", "ADULT"):
+            stage = "CHILD"
+
+        out = {
             "id": raw.get("id") or live.get("zone_id") or zone_id,
             "name": raw.get("name") or live.get("zone_name") or zone_id,
             "location": raw.get("location") or raw.get("description") or "Serre Chott Mariem",
-            "species": raw.get("species") or "Mixed",
-            "growth_stage": raw.get("growth_stage") or "CHILD",
-            "plant_count": raw.get("plant_count") or 10,
+            "species": raw_species or species_display,
+            "species_name": species_display,
+            "growth_stage": stage,
+            "plant_count": plant_count,
             "created_at": created_sec,
             "is_active": raw.get("is_active", True),
         }
+        if plant_profile is not None:
+            out["plant_profile"] = plant_profile
+        return out
+
+    def _profiles_map(self) -> dict[str, dict[str, Any]]:
+        profiles = self.list_plant_profiles()
+        return {str(p["id"]): p for p in profiles if "id" in p}
+
+    def ensure_plant_profiles_seeded(self) -> None:
+        """Ensure generated plant profiles from JK-TK/PlantDiseaseDetection exist in DB."""
+        from app.services.plant_catalog import generate_all_plant_profiles
+
+        with self._lock:
+            existing: dict[str, dict[str, Any]] = {}
+            if self._history:
+                try:
+                    existing = {
+                        str(p["id"]): p
+                        for p in self._history.list_plant_profiles()
+                        if isinstance(p, dict) and p.get("id")
+                    }
+                except Exception:
+                    existing = {}
+            elif self._firebase_ready:
+                try:
+                    raw = fb_rtdb.reference("greencare/plant_profiles").get() or {}
+                    if isinstance(raw, dict):
+                        existing = {
+                            str(k): v for k, v in raw.items() if isinstance(v, dict)
+                        }
+                except Exception:
+                    existing = {}
+            else:
+                raw_local = self._state.get("firestore", {}).get("plant_profiles", {})
+                if isinstance(raw_local, dict):
+                    existing = {str(k): v for k, v in raw_local.items() if isinstance(v, dict)}
+
+            generated = generate_all_plant_profiles(use_llm=False, settings=self.settings)
+            missing = [p for p in generated if p["id"] not in existing]
+            if not missing:
+                return
+
+            if self._history:
+                self._history.upsert_plant_profiles_bulk(missing)
+            if self._firebase_ready:
+                try:
+                    fb_rtdb.reference("greencare/plant_profiles").update(
+                        {p["id"]: p for p in missing}
+                    )
+                except Exception:
+                    pass
+            if not self._firebase_ready or self._history is None:
+                fs = self._state.setdefault("firestore", {})
+                store_map = fs.setdefault("plant_profiles", {})
+                for p in missing:
+                    store_map[p["id"]] = copy.deepcopy(p)
+                if not self._firebase_ready:
+                    self._persist_local()
+
+    def list_plant_profiles(self) -> list[dict[str, Any]]:
+        self.ensure_plant_profiles_seeded()
+        if self._history:
+            return self._history.list_plant_profiles()
+        if self._firebase_ready:
+            raw = fb_rtdb.reference("greencare/plant_profiles").get() or {}
+            if isinstance(raw, dict):
+                items = [copy.deepcopy(v) for v in raw.values() if isinstance(v, dict)]
+                return sorted(items, key=lambda p: str(p.get("name", "")))
+        with self._lock:
+            raw_local = self._state.get("firestore", {}).get("plant_profiles", {})
+            items = [copy.deepcopy(v) for v in raw_local.values() if isinstance(v, dict)]
+            return sorted(items, key=lambda p: str(p.get("name", "")))
+
+    def get_plant_profile(self, species: str) -> dict[str, Any]:
+        """Fetch generated plant profile from DB, generating & saving it if custom/missing."""
+        from app.services.plant_catalog import generate_plant_profile, normalize_plant_id
+
+        self.ensure_plant_profiles_seeded()
+        plant_id = normalize_plant_id(species)
+
+        if self._history:
+            found = self._history.get_plant_profile(plant_id)
+            if found:
+                return found
+        elif self._firebase_ready:
+            try:
+                found = fb_rtdb.reference(f"greencare/plant_profiles/{plant_id}").get()
+                if isinstance(found, dict):
+                    return found
+            except Exception:
+                pass
+        else:
+            with self._lock:
+                found = self._state.get("firestore", {}).get("plant_profiles", {}).get(plant_id)
+                if isinstance(found, dict):
+                    return copy.deepcopy(found)
+
+        generated = generate_plant_profile(species, use_llm=False, settings=self.settings)
+        self._save_plant_profile(generated)
+        return generated
+
+    def _save_plant_profile(self, profile: dict[str, Any]) -> None:
+        pid = str(profile["id"])
+        if self._history:
+            self._history.upsert_plant_profile(
+                pid,
+                str(profile.get("name", pid)),
+                int(profile.get("updated_at") or time.time()),
+                profile,
+            )
+        if self._firebase_ready:
+            try:
+                fb_rtdb.reference(f"greencare/plant_profiles/{pid}").set(profile)
+            except Exception:
+                pass
+        if not self._firebase_ready or self._history is None:
+            with self._lock:
+                fs = self._state.setdefault("firestore", {})
+                fs.setdefault("plant_profiles", {})[pid] = copy.deepcopy(profile)
+                if not self._firebase_ready:
+                    self._persist_local()
+
+    def regenerate_plant_profiles(
+        self,
+        *,
+        use_llm: bool = False,
+        plant_type: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Generate (optionally via LLM) and persist plant profiles into DB."""
+        from app.services.plant_catalog import generate_all_plant_profiles, generate_plant_profile
+
+        if plant_type and plant_type.strip():
+            profile = generate_plant_profile(plant_type.strip(), use_llm=use_llm, settings=self.settings)
+            self._save_plant_profile(profile)
+            return [profile]
+
+        profiles = generate_all_plant_profiles(use_llm=use_llm, settings=self.settings)
+        if self._history:
+            self._history.upsert_plant_profiles_bulk(profiles)
+        if self._firebase_ready:
+            try:
+                fb_rtdb.reference("greencare/plant_profiles").set({p["id"]: p for p in profiles})
+            except Exception:
+                pass
+        if not self._firebase_ready or self._history is None:
+            with self._lock:
+                fs = self._state.setdefault("firestore", {})
+                fs["plant_profiles"] = {p["id"]: copy.deepcopy(p) for p in profiles}
+                if not self._firebase_ready:
+                    self._persist_local()
+        return profiles
 
     def list_zones(self) -> list[dict[str, Any]]:
+        from app.services.plant_catalog import normalize_plant_id
+
+        profiles = self._profiles_map()
         if self._firebase_ready:
             raw_zones = fb_rtdb.reference("greencare/zones").get() or {}
-            docs = [
-                self._normalize_zone_meta(zid, zdoc)
-                for zid, zdoc in raw_zones.items()
-                if isinstance(zdoc, dict)
-            ]
+            docs = []
+            for zid, zdoc in raw_zones.items():
+                if not isinstance(zdoc, dict):
+                    continue
+                pid = normalize_plant_id(str(zdoc.get("species") or ""))
+                prof = profiles.get(pid) or self.get_plant_profile(str(zdoc.get("species") or "Tomato"))
+                docs.append(self._normalize_zone_meta(zid, zdoc, plant_profile=prof))
             return sorted(docs, key=lambda d: d.get("id", ""))
         with self._lock:
             zones = list(self._state["firestore"]["zones"].values())
-            return sorted(copy.deepcopy(zones), key=lambda d: d.get("id", ""))
+            docs = []
+            for z in zones:
+                pid = normalize_plant_id(str(z.get("species") or ""))
+                prof = profiles.get(pid) or self.get_plant_profile(str(z.get("species") or "Tomato"))
+                docs.append(self._normalize_zone_meta(str(z.get("id", "")), z, plant_profile=prof))
+            return sorted(docs, key=lambda d: d.get("id", ""))
 
     def get_zone(self, zone_id: str) -> dict[str, Any] | None:
         if self._firebase_ready:
             raw = fb_rtdb.reference(f"greencare/zones/{zone_id}").get()
-            return self._normalize_zone_meta(zone_id, raw) if isinstance(raw, dict) else None
+            if not isinstance(raw, dict):
+                return None
+            prof = self.get_plant_profile(str(raw.get("species") or "Tomato"))
+            return self._normalize_zone_meta(zone_id, raw, plant_profile=prof)
         with self._lock:
             z = self._state["firestore"]["zones"].get(zone_id)
-            return copy.deepcopy(z) if z else None
+            if not z:
+                return None
+            prof = self.get_plant_profile(str(z.get("species") or "Tomato"))
+            return self._normalize_zone_meta(zone_id, z, plant_profile=prof)
 
-    def upsert_zone(self, zone_id: str, name: str, description: str = "") -> dict[str, Any]:
-        """Ensure RTDB /greencare/zones/{zone_id}/live exists (no Firestore)."""
+    def upsert_zone(
+        self,
+        zone_id: str,
+        name: str,
+        description: str = "",
+        *,
+        species: str | None = None,
+        plant_count: int | None = None,
+        growth_stage: str | None = None,
+        is_active: bool | None = None,
+    ) -> dict[str, Any]:
+        """Create or update a zone in RTDB/local store and ensure its DB plant profile exists."""
+        from app.services.plant_catalog import resolve_plant_name
+
         now = int(time.time())
         default_actuators = {
             "pump": {"state": False, "auto_cutoff_sec": 30, "started_at": None},
@@ -944,34 +1150,102 @@ class DataStore:
             now_sec=now,
         )
 
+        clean_species = resolve_plant_name(species) if species and species.strip() else None
+        clean_stage = growth_stage.strip().upper() if growth_stage and growth_stage.strip() else None
+        if clean_stage not in (None, "CHILD", "ADULT"):
+            clean_stage = None
+
         if self._firebase_ready:
             zone_ref = fb_rtdb.reference(f"greencare/zones/{zone_id}")
             existing = zone_ref.get() or {}
-            existing_live = existing.get("live") if isinstance(existing, dict) else None
+            existing_dict = existing if isinstance(existing, dict) else {}
+            existing_live = existing_dict.get("live")
             if not isinstance(existing_live, dict):
                 zone_ref.child("live").set(default_live)
             else:
                 zone_ref.child("live").update({"zone_id": zone_id, "zone_name": name})
-            if not isinstance(existing.get("actuator_modes") if isinstance(existing, dict) else None, dict):
+            if not isinstance(existing_dict.get("actuator_modes"), dict):
                 zone_ref.child("actuator_modes").set(dict(_DEFAULT_ACTUATOR_MODES))
-            return self._normalize_zone_meta(zone_id, {**(existing if isinstance(existing, dict) else {}), "id": zone_id, "name": name, "description": description})
+
+            resolved_species = clean_species or str(existing_dict.get("species") or "Tomato")
+            resolved_count = (
+                int(plant_count)
+                if plant_count is not None
+                else int(existing_dict.get("plant_count") or 10)
+            )
+            resolved_stage = clean_stage or str(existing_dict.get("growth_stage") or "CHILD")
+            resolved_active = (
+                bool(is_active) if is_active is not None else bool(existing_dict.get("is_active", True))
+            )
+
+            zone_updates: dict[str, Any] = {
+                "id": zone_id,
+                "name": name,
+                "species": resolved_species,
+                "plant_count": max(1, resolved_count),
+                "growth_stage": resolved_stage,
+                "is_active": resolved_active,
+                "updated_at": now * 1000,
+            }
+            if description:
+                zone_updates["description"] = description
+                zone_updates["location"] = description
+            if "created_at" not in existing_dict:
+                zone_updates["created_at"] = now * 1000
+            zone_ref.update(zone_updates)
+
+            prof = self.get_plant_profile(resolved_species)
+            return self._normalize_zone_meta(
+                zone_id,
+                {**existing_dict, **zone_updates},
+                plant_profile=prof,
+            )
 
         with self._lock:
             existing = self._state["firestore"]["zones"].get(zone_id, {})
+            resolved_species = clean_species or str(existing.get("species") or "Tomato")
+            resolved_count = (
+                int(plant_count)
+                if plant_count is not None
+                else int(existing.get("plant_count") or 10)
+            )
+            resolved_stage = clean_stage or str(existing.get("growth_stage") or "CHILD")
+            resolved_active = (
+                bool(is_active) if is_active is not None else bool(existing.get("is_active", True))
+            )
             doc_payload = {
                 "id": zone_id,
                 "name": name,
                 "location": description or existing.get("location") or "Serre Chott Mariem",
-                "species": existing.get("species") or "Mixed",
-                "growth_stage": existing.get("growth_stage") or "CHILD",
-                "plant_count": existing.get("plant_count") or 10,
+                "species": resolved_species,
+                "growth_stage": resolved_stage,
+                "plant_count": max(1, resolved_count),
+                "is_active": resolved_active,
                 "created_at": existing.get("created_at") or now,
             }
             self._state["firestore"]["zones"][zone_id] = doc_payload
             self._state["rtdb"]["live_telemetry"].setdefault(zone_id, default_live)
             self._state["rtdb"]["actuators"].setdefault(zone_id, default_actuators)
             self._persist_local()
-            return copy.deepcopy(doc_payload)
+        prof = self.get_plant_profile(resolved_species)
+        return self._normalize_zone_meta(zone_id, doc_payload, plant_profile=prof)
+
+    def update_zone_stage(self, zone_id: str, growth_stage: str) -> dict[str, Any] | None:
+        stage = growth_stage.strip().upper()
+        if stage not in ("CHILD", "ADULT"):
+            raise ValueError("growth_stage must be CHILD or ADULT")
+        existing = self.get_zone(zone_id)
+        if not existing:
+            return None
+        return self.upsert_zone(
+            zone_id=zone_id,
+            name=str(existing.get("name") or zone_id),
+            description=str(existing.get("location") or ""),
+            species=str(existing.get("species") or "Tomato"),
+            plant_count=int(existing.get("plant_count") or 10),
+            growth_stage=stage,
+            is_active=bool(existing.get("is_active", True)),
+        )
 
     def delete_zone(self, zone_id: str) -> None:
         """Remove a greenhouse zone from RTDB (/greencare/zones/{zone_id})."""

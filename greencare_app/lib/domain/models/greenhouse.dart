@@ -13,7 +13,92 @@ enum GrowthStage {
   final int photoperiodHours;
 }
 
-enum PlantSpecies { tomato, basil, lettuce, strawberry, pepper }
+enum PlantSpecies { tomato, basil, lettuce, strawberry, pepper, other }
+
+class PlantStageProfile {
+  const PlantStageProfile({
+    required this.waterMlPerPlant,
+    required this.kc,
+    required this.photoperiodHours,
+    required this.optimalMoistureMin,
+    required this.optimalMoistureMax,
+    required this.targetMoisturePct,
+    required this.optimalTempMinC,
+    required this.optimalTempMaxC,
+    required this.optimalHumidityMin,
+    required this.optimalHumidityMax,
+  });
+
+  final double waterMlPerPlant;
+  final double kc;
+  final int photoperiodHours;
+  final double optimalMoistureMin;
+  final double optimalMoistureMax;
+  final double targetMoisturePct;
+  final double optimalTempMinC;
+  final double optimalTempMaxC;
+  final double optimalHumidityMin;
+  final double optimalHumidityMax;
+
+  factory PlantStageProfile.fromJson(Map<String, dynamic> json) {
+    return PlantStageProfile(
+      waterMlPerPlant: (json['water_ml_per_plant'] as num?)?.toDouble() ?? 300.0,
+      kc: (json['kc'] as num?)?.toDouble() ?? 0.95,
+      photoperiodHours: (json['photoperiod_hours'] as num?)?.toInt() ?? 14,
+      optimalMoistureMin: (json['optimal_moisture_min'] as num?)?.toDouble() ?? 50.0,
+      optimalMoistureMax: (json['optimal_moisture_max'] as num?)?.toDouble() ?? 70.0,
+      targetMoisturePct: (json['target_moisture_pct'] as num?)?.toDouble() ?? 60.0,
+      optimalTempMinC: (json['optimal_temp_min_c'] as num?)?.toDouble() ?? 18.0,
+      optimalTempMaxC: (json['optimal_temp_max_c'] as num?)?.toDouble() ?? 28.0,
+      optimalHumidityMin: (json['optimal_humidity_min'] as num?)?.toDouble() ?? 50.0,
+      optimalHumidityMax: (json['optimal_humidity_max'] as num?)?.toDouble() ?? 75.0,
+    );
+  }
+}
+
+class PlantProfile {
+  const PlantProfile({
+    required this.id,
+    required this.name,
+    required this.sourceModel,
+    required this.guild,
+    required this.child,
+    required this.adult,
+    this.diseaseClasses = const [],
+  });
+
+  final String id;
+  final String name;
+  final String sourceModel;
+  final String guild;
+  final PlantStageProfile child;
+  final PlantStageProfile adult;
+  final List<String> diseaseClasses;
+
+  PlantStageProfile stageProfile(GrowthStage stage) =>
+      stage == GrowthStage.seedling ? child : adult;
+
+  factory PlantProfile.fromJson(Map<String, dynamic> json) {
+    final childMap = json['child'] is Map<String, dynamic>
+        ? json['child'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final adultMap = json['adult'] is Map<String, dynamic>
+        ? json['adult'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final rawClasses = json['disease_classes'];
+    return PlantProfile(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      sourceModel: (json['source_model'] ?? 'JK-TK/PlantDiseaseDetection').toString(),
+      guild: (json['guild'] ?? 'general_crop').toString(),
+      child: PlantStageProfile.fromJson(childMap),
+      adult: PlantStageProfile.fromJson(adultMap),
+      diseaseClasses: rawClasses is List
+          ? rawClasses.map((e) => e.toString()).toList()
+          : const [],
+    );
+  }
+}
 
 enum ActuatorType { pump, valve, led, roof, vents }
 
@@ -35,6 +120,8 @@ class Zone {
     required this.potCount,
     required this.soilMoisture,
     required this.lightHoursToday,
+    this.speciesName,
+    this.plantProfile,
     SoilStatus? soilStatus,
     this.microclimate = const Microclimate(
       airTemperature: 24.0,
@@ -47,6 +134,8 @@ class Zone {
   final String id;
   final String code;
   final PlantSpecies species;
+  final String? speciesName;
+  final PlantProfile? plantProfile;
   final GrowthStage stage;
   final int potCount;
 
@@ -59,6 +148,11 @@ class Zone {
   final Microclimate microclimate;
   final List<double> temperatureHistory;
 
+  PlantStageProfile? get activeStageProfile => plantProfile?.stageProfile(stage);
+
+  int get targetPhotoperiodHours =>
+      activeStageProfile?.photoperiodHours ?? stage.photoperiodHours;
+
   bool get isDry => soilStatus == SoilStatus.dry;
 
   MoistureBand get band =>
@@ -69,6 +163,8 @@ class Zone {
     double? soilMoisture,
     SoilStatus? soilStatus,
     double? lightHoursToday,
+    String? speciesName,
+    PlantProfile? plantProfile,
     Microclimate? microclimate,
     List<double>? temperatureHistory,
   }) {
@@ -81,6 +177,8 @@ class Zone {
       id: id,
       code: code,
       species: species,
+      speciesName: speciesName ?? this.speciesName,
+      plantProfile: plantProfile ?? this.plantProfile,
       stage: stage ?? this.stage,
       potCount: potCount,
       soilMoisture: nextMoisture,

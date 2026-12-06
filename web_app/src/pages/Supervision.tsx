@@ -56,10 +56,12 @@ function parseRtdbZonesSnapshot(
       id: zid,
       name: zdoc.name || live.zone_name || fb?.name || zid,
       location: zdoc.location || zdoc.description || fb?.location || "Serre Chott Mariem",
-      species: zdoc.species || fb?.species || "Mixed",
+      species: zdoc.species || fb?.species || "Tomato",
+      species_name: zdoc.species || fb?.species_name || fb?.species || "Tomato",
       growth_stage: zdoc.growth_stage || fb?.growth_stage || "CHILD",
       plant_count: Number(zdoc.plant_count ?? fb?.plant_count ?? 10),
       created_at: fb?.created_at || luSec,
+      plant_profile: fb?.plant_profile,
     });
 
     const sensors = live.sensors;

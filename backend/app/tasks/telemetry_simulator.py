@@ -236,7 +236,10 @@ def evaluate_esp32_automation(
         led_mode = str(led_cfg.get("mode", "AUTO_16H"))
         led_auto = bool(led_cfg.get("is_auto", True)) and led_mode.startswith("AUTO")
         if led_auto:
-            target_hours = 16 if (zone_meta.get("growth_stage") == "CHILD" or "16" in led_mode) else 14
+            stage_key = "adult" if str(zone_meta.get("growth_stage") or "").upper() == "ADULT" else "child"
+            stage_prof = (zone_meta.get("plant_profile") or {}).get(stage_key, {})
+            default_hours = 16 if (zone_meta.get("growth_stage") == "CHILD" or "16" in led_mode) else 14
+            target_hours = int(stage_prof.get("photoperiod_hours") or default_hours)
             desired_led = (6.0 <= hour_of_day < (6.0 + target_hours)) and (sun_curve < 0.45 or lux < 3500.0)
             if bool(led_cfg.get("state", False)) != desired_led:
                 ds.update_actuator(zid, "led_lights", {"state": desired_led})

@@ -56,6 +56,10 @@ class AnomalyAckRequest(BaseModel):
     user_action_taken: str = "ACKNOWLEDGED_AND_INSPECTED"
 
 
+class ZoneStageUpdateRequest(BaseModel):
+    growth_stage: Literal["CHILD", "ADULT"]
+
+
 def _parse_ts(value: str | None) -> int | None:
     if not value:
         return None
@@ -69,15 +73,44 @@ def _parse_ts(value: str | None) -> int | None:
         raise HTTPException(status_code=400, detail=f"Invalid timestamp/date format: '{value}'") from exc
 
 
+@router.get("/plants")
+def list_plant_profiles_endpoint(
+    _: AuthenticatedUser = Depends(get_current_user),
+    store: DataStore = Depends(get_datastore),
+) -> dict[str, Any]:
+    """Return DB-persisted child/adult agronomic profiles derived from JK-TK/PlantDiseaseDetection."""
+    items = store.list_plant_profiles()
+    return {
+        "source_model": "JK-TK/PlantDiseaseDetection",
+        "count": len(items),
+        "items": items,
+    }
+
+
+@router.patch("/zones/{zone_id}/stage")
+def update_zone_stage_endpoint(
+    zone_id: str,
+    body: ZoneStageUpdateRequest,
+    _: AuthenticatedUser = Depends(get_current_user),
+    store: DataStore = Depends(get_datastore),
+) -> dict[str, Any]:
+    """Persist growth stage (CHILD / ADULT) for a zone."""
+    updated = store.update_zone_stage(zone_id, body.growth_stage)
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Zone '{zone_id}' not found")
+    return {"zone": updated}
+
+
 @router.get("/live")
 def get_live_telemetry_snapshot(
     _: AuthenticatedUser = Depends(get_current_user),
     store: DataStore = Depends(get_datastore),
 ) -> dict[str, Any]:
-    """Return live RTDB telemetry, actuators, active anomalies, and zone metadata."""
+    """Return live RTDB telemetry, actuators, active anomalies, zone metadata, and DB plant profiles."""
     return {
         "mode": store.mode,
         "zones": store.list_zones(),
+        "plant_profiles": store.list_plant_profiles(),
         "live_telemetry": store.get_live_telemetry(),
         "actuators": store.get_actuators(),
         "active_anomalies": store.get_active_anomalies(),

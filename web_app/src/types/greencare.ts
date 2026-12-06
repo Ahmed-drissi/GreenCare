@@ -1,11 +1,39 @@
+export interface PlantStageProfile {
+  water_ml_per_plant: number;
+  kc: number;
+  photoperiod_hours: number;
+  optimal_moisture_min: number;
+  optimal_moisture_max: number;
+  target_moisture_pct: number;
+  optimal_temp_min_c: number;
+  optimal_temp_max_c: number;
+  optimal_humidity_min: number;
+  optimal_humidity_max: number;
+}
+
+export interface PlantProfile {
+  id: string;
+  name: string;
+  source_model: string;
+  source_url?: string;
+  guild?: string;
+  disease_classes?: string[];
+  child: PlantStageProfile;
+  adult: PlantStageProfile;
+  generated_by?: string;
+  updated_at?: number;
+}
+
 export interface ZoneMeta {
   id: string;
   name: string;
   location: string;
   species: string;
+  species_name?: string;
   growth_stage: "CHILD" | "ADULT";
   plant_count: number;
   created_at: number;
+  plant_profile?: PlantProfile;
 }
 
 export interface LiveTelemetryReading {
@@ -99,8 +127,10 @@ export interface DailyWaterPrediction {
 export interface WaterPredictionResponse {
   zone_id: string;
   zone_name: string;
+  species?: string;
   growth_stage: "CHILD" | "ADULT";
   plant_count: number;
+  stage_profile?: PlantStageProfile;
   weather_source: string;
   current_telemetry: LiveTelemetryReading;
   total_5day_ml: number;
@@ -176,6 +206,9 @@ export interface AccessZone {
   id: string;
   name: string;
   description?: string;
+  species?: string;
+  plant_count?: number;
+  growth_stage?: "CHILD" | "ADULT";
   is_active: boolean;
   created_at: number;
   updated_at: number;

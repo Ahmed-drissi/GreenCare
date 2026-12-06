@@ -168,3 +168,58 @@ class PostgresHistory:
                 (user_id,),
             ).fetchall()
         return [payload for (payload,) in rows]
+
+    def list_plant_profiles(self) -> list[dict[str, Any]]:
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
+            rows = connection.execute(
+                "SELECT payload FROM plant_profiles ORDER BY name ASC, id ASC"
+            ).fetchall()
+        return [payload for (payload,) in rows]
+
+    def get_plant_profile(self, plant_id: str) -> dict[str, Any] | None:
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
+            row = connection.execute(
+                "SELECT payload FROM plant_profiles WHERE id = %s",
+                (plant_id,),
+            ).fetchone()
+        return row[0] if row else None
+
+    def upsert_plant_profile(
+        self, plant_id: str, name: str, updated_at: int, payload: dict[str, Any]
+    ) -> None:
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
+            connection.execute(
+                """
+                INSERT INTO plant_profiles (id, name, updated_at, payload)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (id) DO UPDATE SET
+                    name = EXCLUDED.name,
+                    updated_at = EXCLUDED.updated_at,
+                    payload = EXCLUDED.payload
+                """,
+                (plant_id, name, updated_at, Jsonb(payload)),
+            )
+
+    def upsert_plant_profiles_bulk(self, profiles: list[dict[str, Any]]) -> None:
+        if not profiles:
+            return
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection, connection.cursor() as cursor:
+            cursor.executemany(
+                """
+                INSERT INTO plant_profiles (id, name, updated_at, payload)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (id) DO UPDATE SET
+                    name = EXCLUDED.name,
+                    updated_at = EXCLUDED.updated_at,
+                    payload = EXCLUDED.payload
+                """,
+                (
+                    (
+                        str(p["id"]),
+                        str(p["name"]),
+                        int(p.get("updated_at") or 0),
+                        Jsonb(p),
+                    )
+                    for p in profiles
+                ),
+            )

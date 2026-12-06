@@ -8,6 +8,7 @@ import type {
   GreenCareUser,
   LiveSnapshot,
   MlMetricsResponse,
+  PlantProfile,
   TelemetryHistoryRecord,
   WaterPredictionResponse,
 } from "@/types/greencare";
@@ -175,13 +176,44 @@ export async function fetchMlMetricsApi() {
   return data;
 }
 
+export async function fetchPlantProfilesApi() {
+  const { data } = await apiClient.get<{
+    source_model: string;
+    count: number;
+    items: PlantProfile[];
+  }>("/telemetry/plants");
+  return data;
+}
+
+export async function regeneratePlantProfilesApi(payload?: {
+  use_llm?: boolean;
+  plant_type?: string;
+}) {
+  const { data } = await apiClient.post<{ count: number; items: PlantProfile[] }>(
+    "/admin/plants/generate",
+    payload ?? {}
+  );
+  return data;
+}
+
 export async function syncZoneToBackendApi(
   zoneId: string,
-  payload: { name: string; description?: string }
+  payload: {
+    name: string;
+    description?: string;
+    species?: string;
+    plant_count?: number;
+    growth_stage?: "CHILD" | "ADULT";
+    is_active?: boolean;
+  }
 ) {
   const { data } = await apiClient.put(`/admin/zones/${encodeURIComponent(zoneId)}`, {
     name: payload.name,
     description: payload.description ?? "",
+    species: payload.species,
+    plant_count: payload.plant_count,
+    growth_stage: payload.growth_stage,
+    is_active: payload.is_active,
   });
   return data;
 }

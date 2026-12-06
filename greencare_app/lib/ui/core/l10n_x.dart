@@ -11,7 +11,16 @@ extension DomainL10n on AppLocalizations {
         PlantSpecies.lettuce => speciesLettuce,
         PlantSpecies.strawberry => speciesStrawberry,
         PlantSpecies.pepper => speciesPepper,
+        PlantSpecies.other => localeName == 'fr' ? 'Culture' : 'Crop',
       };
+
+  String zoneSpecies(Zone z) {
+    final custom = (z.plantProfile?.name ?? z.speciesName ?? '').trim();
+    if (z.species != PlantSpecies.other) {
+      return species(z.species);
+    }
+    return custom.isNotEmpty ? custom : species(z.species);
+  }
 
   String stage(GrowthStage s) => switch (s) {
         GrowthStage.seedling => stageChild,

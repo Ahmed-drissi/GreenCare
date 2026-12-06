@@ -37,3 +37,13 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
 
 CREATE INDEX IF NOT EXISTS chat_conversations_user_idx
     ON chat_conversations (user_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS plant_profiles (
+    id text PRIMARY KEY,
+    name text NOT NULL,
+    updated_at bigint NOT NULL,
+    payload jsonb NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS plant_profiles_name_idx
+    ON plant_profiles (name ASC);

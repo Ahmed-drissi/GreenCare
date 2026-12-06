@@ -237,7 +237,7 @@ class _CaptureAndStatusPanel extends StatelessWidget {
                     child: TactileChoicePill(
                       key: ValueKey('diagnose_zone_${zone.id}'),
                       label:
-                          '${l10n.zoneLabel(zone.code)} · ${l10n.species(zone.species)}',
+                          '${l10n.zoneLabel(zone.code)} · ${l10n.zoneSpecies(zone)}',
                       selected: zone.id == selectedZoneId,
                       onTap: onSelectZone == null
                           ? null

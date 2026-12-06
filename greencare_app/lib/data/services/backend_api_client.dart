@@ -168,6 +168,26 @@ class BackendApiClient {
     return _decodeJson(res);
   }
 
+  Future<Map<String, dynamic>> getPlantProfiles() async {
+    final res = await _client.get(
+      Uri.parse('$baseUrl/telemetry/plants'),
+      headers: _headers(),
+    );
+    return _decodeJson(res);
+  }
+
+  Future<Map<String, dynamic>> updateZoneStage(
+    String zoneId,
+    String growthStage,
+  ) async {
+    final res = await _client.patch(
+      Uri.parse('$baseUrl/telemetry/zones/$zoneId/stage'),
+      headers: _headers(),
+      body: jsonEncode({'growth_stage': growthStage}),
+    );
+    return _decodeJson(res);
+  }
+
   Future<Map<String, dynamic>> getTelemetryHistory({
     String? zoneId,
     int limit = 120,

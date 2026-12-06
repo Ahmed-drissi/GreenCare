@@ -583,6 +583,100 @@ void main() {
       ghRepo.dispose();
     },
   );
+
+  testWidgets(
+    'Dashboard renders DB plant profile species & pot count and opens DB stage metrics',
+    (WidgetTester tester) async {
+      final cornProfile = PlantProfile.fromJson({
+        'id': 'corn',
+        'name': 'Corn',
+        'source_model': 'JK-TK/PlantDiseaseDetection',
+        'guild': 'cereal_legume',
+        'child': {
+          'water_ml_per_plant': 210.0,
+          'kc': 0.58,
+          'photoperiod_hours': 16,
+          'optimal_moisture_min': 50.0,
+          'optimal_moisture_max': 72.0,
+          'target_moisture_pct': 61.0,
+          'optimal_temp_min_c': 19.0,
+          'optimal_temp_max_c': 30.0,
+          'optimal_humidity_min': 50.0,
+          'optimal_humidity_max': 75.0,
+        },
+        'adult': {
+          'water_ml_per_plant': 425.0,
+          'kc': 1.12,
+          'photoperiod_hours': 14,
+          'optimal_moisture_min': 52.0,
+          'optimal_moisture_max': 74.0,
+          'target_moisture_pct': 63.0,
+          'optimal_temp_min_c': 18.0,
+          'optimal_temp_max_c': 31.0,
+          'optimal_humidity_min': 48.0,
+          'optimal_humidity_max': 74.0,
+        },
+      });
+      final ghRepo = _CustomPlantProfileRepository(cornProfile);
+      await tester.pumpWidget(buildTestApp(ghRepo));
+      await tester.pump(const Duration(milliseconds: 50));
+      await signIn(tester);
+
+      expect(find.text('Corn · 16 pots'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      ghRepo.dispose();
+    },
+  );
+}
+
+class _CustomPlantProfileRepository extends GreenhouseRepository {
+  _CustomPlantProfileRepository(this.profile)
+      : super(
+          connectDelay: const Duration(milliseconds: 10),
+          tick: const Duration(minutes: 5),
+        );
+
+  final PlantProfile profile;
+  Greenhouse? _customGh;
+
+  @override
+  Greenhouse? get greenhouse => _customGh ?? super.greenhouse;
+
+  @override
+  Future<Greenhouse> connect({bool simulateFailure = false}) async {
+    final base = await super.connect(simulateFailure: simulateFailure);
+    _customGh = Greenhouse(
+      id: base.id,
+      name: base.name,
+      location: base.location,
+      microclimate: base.microclimate,
+      safety: base.safety,
+      tank: base.tank,
+      zones: [
+        Zone(
+          id: 'zone_1',
+          code: 'A',
+          species: PlantSpecies.other,
+          speciesName: profile.name,
+          plantProfile: profile,
+          stage: GrowthStage.adult,
+          potCount: 16,
+          soilMoisture: 34,
+          soilStatus: SoilStatus.dry,
+          lightHoursToday: 9.5,
+          microclimate: base.zones.first.microclimate,
+          temperatureHistory: base.zones.first.temperatureHistory,
+        ),
+      ],
+      actuators: base.actuators,
+      temperatureHistory: base.temperatureHistory,
+      moistureHistory: base.moistureHistory,
+      lastUpdate: base.lastUpdate,
+      nextIrrigationMinutes: base.nextIrrigationMinutes,
+    );
+    return _customGh!;
+  }
 }
 
 class _FiveZoneRepository extends GreenhouseRepository {

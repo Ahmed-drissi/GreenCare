@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { onValue, ref, remove, set, update } from "firebase/database";
 import {
   CreditCard,
@@ -8,17 +8,24 @@ import {
   Plus,
   ShieldAlert,
   ShieldCheck,
+  Sprout,
   Trash2,
 } from "lucide-react";
 import { isFirebaseConfigured, rtdb } from "@/firebase/config";
-import { deleteZoneFromBackendApi, syncZoneToBackendApi } from "@/services/api";
-import type { AccessZone, RfidCard, RfidCardStatus } from "@/types/greencare";
+import {
+  deleteZoneFromBackendApi,
+  fetchLiveSnapshotApi,
+  fetchPlantProfilesApi,
+  syncZoneToBackendApi,
+} from "@/services/api";
+import type { AccessZone, PlantProfile, RfidCard, RfidCardStatus } from "@/types/greencare";
 import { RfidCardEditDialog } from "@/components/RfidCardEditDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   Table,
@@ -41,7 +48,9 @@ const STATUS_BADGE_VARIANT: Record<RfidCardStatus, "default" | "warning" | "crit
 
 export const RfidAccessManagement: React.FC = () => {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<ActiveTab>("cards");
+  const [activeTab, setActiveTab] = useState<ActiveTab>(
+    isFirebaseConfigured && rtdb ? "cards" : "zones"
+  );
   const [cardsMap, setCardsMap] = useState<Record<string, RfidCard>>({});
   const [zonesMap, setZonesMap] = useState<Record<string, AccessZone>>({});
   const [loading, setLoading] = useState(true);
@@ -58,11 +67,56 @@ export const RfidAccessManagement: React.FC = () => {
   const [editingZone, setEditingZone] = useState<AccessZone | null>(null);
   const [zoneName, setZoneName] = useState("");
   const [zoneDescription, setZoneDescription] = useState("");
+  const [zoneSpecies, setZoneSpecies] = useState("Tomato");
+  const [zoneCustomSpecies, setZoneCustomSpecies] = useState("");
+  const [zonePlantCount, setZonePlantCount] = useState("10");
+  const [zoneGrowthStage, setZoneGrowthStage] = useState<"CHILD" | "ADULT">("CHILD");
   const [zoneIsActive, setZoneIsActive] = useState(true);
   const [zoneFormError, setZoneFormError] = useState<string | null>(null);
   const [zoneSaving, setZoneSaving] = useState(false);
   const [deletingZone, setDeletingZone] = useState<AccessZone | null>(null);
   const [zoneDeletingBusy, setZoneDeletingBusy] = useState(false);
+
+  const { data: plantProfilesResp } = useQuery({
+    queryKey: ["plant-profiles"],
+    queryFn: fetchPlantProfilesApi,
+  });
+
+  const { data: backendLiveSnapshot } = useQuery({
+    queryKey: ["live-telemetry"],
+    queryFn: fetchLiveSnapshotApi,
+  });
+
+  const plantProfiles = useMemo<PlantProfile[]>(() => {
+    return plantProfilesResp?.items || [];
+  }, [plantProfilesResp]);
+
+  const plantProfileByName = useMemo(() => {
+    const map = new Map<string, PlantProfile>();
+    for (const p of plantProfiles) {
+      map.set(p.name.toLowerCase(), p);
+      map.set(p.id.toLowerCase(), p);
+    }
+    return map;
+  }, [plantProfiles]);
+
+  const findPlantProfile = (raw?: string): PlantProfile | undefined => {
+    if (!raw) return undefined;
+    const cleaned = raw.replace(/\([^)]*\)/g, "").trim().toLowerCase();
+    const direct = plantProfileByName.get(cleaned) || plantProfileByName.get(cleaned.replace(/\s+/g, "_"));
+    if (direct) return direct;
+    for (const p of plantProfiles) {
+      if (cleaned.includes(p.name.toLowerCase()) || p.name.toLowerCase().includes(cleaned)) {
+        return p;
+      }
+    }
+    if (cleaned.includes("tomate")) return plantProfileByName.get("tomato");
+    if (cleaned.includes("basilic")) return plantProfileByName.get("basil");
+    if (cleaned.includes("laitue")) return plantProfileByName.get("lettuce");
+    if (cleaned.includes("fraise")) return plantProfileByName.get("strawberry");
+    if (cleaned.includes("poivron") || cleaned.includes("pepper")) return plantProfileByName.get("bell_pepper");
+    return undefined;
+  };
 
   useEffect(() => {
     if (!isFirebaseConfigured || !rtdb) {
@@ -109,17 +163,35 @@ export const RfidAccessManagement: React.FC = () => {
   }, []);
 
   const zones = useMemo<AccessZone[]>(() => {
-    return Object.entries(zonesMap)
-      .map(([id, z]) => ({
-        ...z,
-        id: z.id || z.live?.zone_id || id,
-        name: z.name || z.live?.zone_name || id,
-        is_active: z.is_active ?? true,
-        created_at: z.created_at || z.live?.last_updated || 0,
-        updated_at: z.updated_at || z.live?.last_updated || 0,
+    if (isFirebaseConfigured && rtdb) {
+      return Object.entries(zonesMap)
+        .map(([id, z]) => ({
+          ...z,
+          id: z.id || z.live?.zone_id || id,
+          name: z.name || z.live?.zone_name || id,
+          species: z.species || "Tomato",
+          plant_count: Number(z.plant_count ?? 10),
+          growth_stage: (z.growth_stage === "ADULT" ? "ADULT" : "CHILD") as "CHILD" | "ADULT",
+          is_active: z.is_active ?? true,
+          created_at: z.created_at || z.live?.last_updated || 0,
+          updated_at: z.updated_at || z.live?.last_updated || 0,
+        }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+    }
+    return (backendLiveSnapshot?.zones || [])
+      .map((z) => ({
+        id: z.id,
+        name: z.name,
+        description: z.location,
+        species: z.species_name || z.species || "Tomato",
+        plant_count: Number(z.plant_count ?? 10),
+        growth_stage: z.growth_stage || "CHILD",
+        is_active: true,
+        created_at: z.created_at * 1000,
+        updated_at: z.created_at * 1000,
       }))
       .sort((a, b) => a.id.localeCompare(b.id));
-  }, [zonesMap]);
+  }, [zonesMap, backendLiveSnapshot]);
 
   const cards = useMemo<RfidCard[]>(() => {
     return Object.entries(cardsMap)
@@ -197,6 +269,10 @@ export const RfidAccessManagement: React.FC = () => {
     setEditingZone(null);
     setZoneName("");
     setZoneDescription("");
+    setZoneSpecies(plantProfiles[0]?.name || "Tomato");
+    setZoneCustomSpecies("");
+    setZonePlantCount("10");
+    setZoneGrowthStage("CHILD");
     setZoneIsActive(true);
     setZoneFormError(null);
     setZoneDialogOpen(true);
@@ -206,17 +282,43 @@ export const RfidAccessManagement: React.FC = () => {
     setEditingZone(zone);
     setZoneName(zone.name);
     setZoneDescription(zone.description || "");
+    const matchedProfile = findPlantProfile(zone.species);
+    if (matchedProfile) {
+      setZoneSpecies(matchedProfile.name);
+      setZoneCustomSpecies("");
+    } else if (zone.species && zone.species !== "Mixed") {
+      setZoneSpecies("__custom__");
+      setZoneCustomSpecies(zone.species);
+    } else {
+      setZoneSpecies(plantProfiles[0]?.name || "Tomato");
+      setZoneCustomSpecies("");
+    }
+    setZonePlantCount(String(zone.plant_count ?? 10));
+    setZoneGrowthStage(zone.growth_stage === "ADULT" ? "ADULT" : "CHILD");
     setZoneIsActive(zone.is_active ?? true);
     setZoneFormError(null);
     setZoneDialogOpen(true);
   };
 
+  const resolvedZoneSpecies =
+    zoneSpecies === "__custom__" ? zoneCustomSpecies.trim() : zoneSpecies.trim();
+  const selectedPlantProfile = findPlantProfile(resolvedZoneSpecies);
+
   const handleSaveZone = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rtdb) return;
     const trimmedName = zoneName.trim();
     if (!trimmedName) {
       setZoneFormError("Zone name is required.");
+      return;
+    }
+    const finalSpecies = resolvedZoneSpecies;
+    if (!finalSpecies) {
+      setZoneFormError("Plant type is required.");
+      return;
+    }
+    const parsedPlantCount = Number.parseInt(zonePlantCount, 10);
+    if (!Number.isFinite(parsedPlantCount) || parsedPlantCount < 1 || parsedPlantCount > 5000) {
+      setZoneFormError("Number of plants must be between 1 and 5000.");
       return;
     }
 
@@ -228,17 +330,26 @@ export const RfidAccessManagement: React.FC = () => {
       const trimmedDesc = zoneDescription.trim();
 
       if (editingZone) {
-        await update(ref(rtdb, `greencare/zones/${editingZone.id}`), {
-          name: trimmedName,
-          description: trimmedDesc || null,
-          is_active: zoneIsActive,
-          updated_at: now,
-          "live/zone_id": editingZone.id,
-          "live/zone_name": trimmedName,
-        });
+        if (isFirebaseConfigured && rtdb) {
+          await update(ref(rtdb, `greencare/zones/${editingZone.id}`), {
+            name: trimmedName,
+            description: trimmedDesc || null,
+            species: finalSpecies,
+            plant_count: parsedPlantCount,
+            growth_stage: zoneGrowthStage,
+            is_active: zoneIsActive,
+            updated_at: now,
+            "live/zone_id": editingZone.id,
+            "live/zone_name": trimmedName,
+          });
+        }
         await syncZoneToBackendApi(editingZone.id, {
           name: trimmedName,
           description: trimmedDesc,
+          species: finalSpecies,
+          plant_count: parsedPlantCount,
+          growth_stage: zoneGrowthStage,
+          is_active: zoneIsActive,
         });
       } else {
         const maxZoneNum = zones.reduce((max, z) => {
@@ -246,41 +357,55 @@ export const RfidAccessManagement: React.FC = () => {
           return match ? Math.max(max, Number(match[1])) : max;
         }, 0);
         const zoneId = `zone_${maxZoneNum + 1}`;
-        await set(ref(rtdb, `greencare/zones/${zoneId}`), {
-          ...(trimmedDesc ? { description: trimmedDesc } : {}),
-          ...(zoneIsActive === false ? { is_active: false } : {}),
-          live: {
-            zone_id: zoneId,
-            zone_name: trimmedName,
-            sensors: {
-              temperature_c: 24.0,
-              humidity_percent: 62,
-              soil_status: "Wet",
-              rain_status: "No Rain",
-              gas_status: "Clean Air",
-              light_status: "Bright",
+        if (isFirebaseConfigured && rtdb) {
+          await set(ref(rtdb, `greencare/zones/${zoneId}`), {
+            id: zoneId,
+            name: trimmedName,
+            ...(trimmedDesc ? { description: trimmedDesc } : {}),
+            species: finalSpecies,
+            plant_count: parsedPlantCount,
+            growth_stage: zoneGrowthStage,
+            is_active: zoneIsActive,
+            created_at: now,
+            updated_at: now,
+            live: {
+              zone_id: zoneId,
+              zone_name: trimmedName,
+              sensors: {
+                temperature_c: 24.0,
+                humidity_percent: 62,
+                soil_moisture_raw: 1500,
+                rain_status: "No Rain",
+                gas_status: "Clean Air",
+                light_status: "Bright",
+              },
+              actuators: {
+                pump: "OFF",
+                fan: "OFF",
+                light: "OFF",
+                rain_shelter: "Closed",
+              },
+              last_updated: now,
             },
-            actuators: {
-              pump: "OFF",
-              fan: "OFF",
-              light: "OFF",
-              rain_shelter: "Closed",
+            actuator_modes: {
+              pump: "AUTO",
+              fan: "AUTO",
+              light: "AUTO",
+              rain_shelter: "AUTO",
             },
-            last_updated: now,
-          },
-          actuator_modes: {
-            pump: "AUTO",
-            fan: "AUTO",
-            light: "AUTO",
-            rain_shelter: "AUTO",
-          },
-        });
+          });
+        }
         await syncZoneToBackendApi(zoneId, {
           name: trimmedName,
           description: trimmedDesc,
+          species: finalSpecies,
+          plant_count: parsedPlantCount,
+          growth_stage: zoneGrowthStage,
+          is_active: zoneIsActive,
         });
       }
       await queryClient.invalidateQueries({ queryKey: ["live-telemetry"] });
+      await queryClient.invalidateQueries({ queryKey: ["plant-profiles"] });
       setZoneDialogOpen(false);
     } catch (err) {
       setZoneFormError(err instanceof Error ? err.message : "Failed to save zone.");
@@ -290,24 +415,36 @@ export const RfidAccessManagement: React.FC = () => {
   };
 
   const handleToggleZoneActive = async (zone: AccessZone, nextActive: boolean) => {
-    if (!rtdb) return;
     setActionError(null);
     try {
-      await update(ref(rtdb, `greencare/zones/${zone.id}`), {
+      if (isFirebaseConfigured && rtdb) {
+        await update(ref(rtdb, `greencare/zones/${zone.id}`), {
+          is_active: nextActive,
+          updated_at: Date.now(),
+        });
+      }
+      await syncZoneToBackendApi(zone.id, {
+        name: zone.name,
+        description: zone.description,
+        species: zone.species,
+        plant_count: zone.plant_count,
+        growth_stage: zone.growth_stage,
         is_active: nextActive,
-        updated_at: Date.now(),
       });
+      await queryClient.invalidateQueries({ queryKey: ["live-telemetry"] });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Failed to update zone status.");
     }
   };
 
   const handleConfirmDeleteZone = async () => {
-    if (!rtdb || !deletingZone) return;
+    if (!deletingZone) return;
     setZoneDeletingBusy(true);
     setActionError(null);
     try {
-      await remove(ref(rtdb, `greencare/zones/${deletingZone.id}`));
+      if (isFirebaseConfigured && rtdb) {
+        await remove(ref(rtdb, `greencare/zones/${deletingZone.id}`));
+      }
       await deleteZoneFromBackendApi(deletingZone.id);
       await queryClient.invalidateQueries({ queryKey: ["live-telemetry"] });
       setDeletingZone(null);
@@ -318,28 +455,7 @@ export const RfidAccessManagement: React.FC = () => {
     }
   };
 
-  if (!isFirebaseConfigured || !rtdb) {
-    return (
-      <div className="space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">RFID Access &amp; Zone Management</h1>
-          <p className="text-sm text-inkMuted">
-            Real-time farm-wide RFID tag authorization and greenhouse zone management.
-          </p>
-        </div>
-        <Card>
-          <CardHeader>
-            <CardTitle>Firebase Realtime Database Not Configured</CardTitle>
-            <CardDescription>
-              Configure `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_PROJECT_ID`, and
-              `VITE_FIREBASE_DATABASE_URL` in your environment to enable live RFID &amp; Zone
-              management.
-            </CardDescription>
-          </CardHeader>
-        </Card>
-      </div>
-    );
-  }
+  const firebaseUnavailableForCards = !isFirebaseConfigured || !rtdb;
 
   return (
     <div className="space-y-6">
@@ -411,6 +527,17 @@ export const RfidAccessManagement: React.FC = () => {
         <div className="rounded-xl border border-hairline bg-surface p-8 text-center text-sm text-inkMuted">
           Connecting to Firebase Realtime Database...
         </div>
+      ) : activeTab === "cards" && firebaseUnavailableForCards ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Firebase Realtime Database Not Configured</CardTitle>
+            <CardDescription>
+              Configure `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_PROJECT_ID`, and
+              `VITE_FIREBASE_DATABASE_URL` in your environment to manage live RFID cards. You can
+              still manage greenhouse zones in the Zones tab.
+            </CardDescription>
+          </CardHeader>
+        </Card>
       ) : activeTab === "cards" ? (
         <Card>
           <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -569,6 +696,8 @@ export const RfidAccessManagement: React.FC = () => {
                 <TableRow>
                   <TableHead>Zone ID</TableHead>
                   <TableHead>Zone Name</TableHead>
+                  <TableHead>Plant Type</TableHead>
+                  <TableHead>Plants</TableHead>
                   <TableHead>Description</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
@@ -577,12 +706,14 @@ export const RfidAccessManagement: React.FC = () => {
               <TableBody>
                 {zones.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={5} className="py-8 text-center text-sm text-inkMuted">
+                    <TableCell colSpan={7} className="py-8 text-center text-sm text-inkMuted">
                       No zones created yet. Click &ldquo;Add Zone&rdquo; to create your first zone.
                     </TableCell>
                   </TableRow>
                 ) : (
-                  zones.map((zone) => (
+                  zones.map((zone) => {
+                    const prof = findPlantProfile(zone.species);
+                    return (
                     <TableRow key={zone.id}>
                       <TableCell>
                         <code className="rounded bg-surfaceMuted px-2 py-0.5 font-mono text-xs font-semibold text-ink">
@@ -590,6 +721,30 @@ export const RfidAccessManagement: React.FC = () => {
                         </code>
                       </TableCell>
                       <TableCell className="font-medium text-ink">{zone.name}</TableCell>
+                      <TableCell>
+                        <div className="flex flex-col gap-0.5">
+                          <span className="inline-flex items-center gap-1.5 text-sm font-medium text-ink">
+                            <Sprout className="h-3.5 w-3.5 text-accent" />
+                            {prof?.name || zone.species || "Tomato"}
+                          </span>
+                          {prof && (
+                            <span className="font-mono text-[11px] text-inkMuted">
+                              Child {prof.child.water_ml_per_plant.toFixed(0)} mL · Adult{" "}
+                              {prof.adult.water_ml_per_plant.toFixed(0)} mL
+                            </span>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-sm font-semibold text-ink">
+                            {zone.plant_count ?? 10}
+                          </span>
+                          <Badge variant="secondary" className="text-[10px]">
+                            {zone.growth_stage || "CHILD"}
+                          </Badge>
+                        </div>
+                      </TableCell>
                       <TableCell className="max-w-xs truncate text-xs text-inkMuted">
                         {zone.description || "--"}
                       </TableCell>
@@ -628,7 +783,8 @@ export const RfidAccessManagement: React.FC = () => {
                         </div>
                       </TableCell>
                     </TableRow>
-                  ))
+                    );
+                  })
                 )}
               </TableBody>
             </Table>
@@ -707,6 +863,95 @@ export const RfidAccessManagement: React.FC = () => {
               autoFocus
             />
           </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-inkMuted">
+                Plant Type (JK-TK/PlantDiseaseDetection) <span className="text-critical">*</span>
+              </label>
+              <Select
+                value={zoneSpecies}
+                onChange={(e) => setZoneSpecies(e.target.value)}
+                aria-label="Plant type"
+              >
+                {(plantProfiles.length > 0
+                  ? plantProfiles.map((p) => p.name)
+                  : ["Tomato", "Basil", "Lettuce", "Strawberry", "Bell Pepper", "Corn", "Cassava"]
+                ).map((plantName) => (
+                  <option key={plantName} value={plantName}>
+                    {plantName}
+                  </option>
+                ))}
+                <option value="__custom__">Other (custom type)...</option>
+              </Select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-inkMuted">
+                Number of Plants <span className="text-critical">*</span>
+              </label>
+              <Input
+                type="number"
+                min={1}
+                max={5000}
+                value={zonePlantCount}
+                onChange={(e) => setZonePlantCount(e.target.value)}
+                placeholder="e.g., 12"
+              />
+            </div>
+          </div>
+
+          {zoneSpecies === "__custom__" && (
+            <div>
+              <label className="mb-1 block text-xs font-medium text-inkMuted">
+                Custom Plant Type <span className="text-critical">*</span>
+              </label>
+              <Input
+                value={zoneCustomSpecies}
+                onChange={(e) => setZoneCustomSpecies(e.target.value)}
+                placeholder="e.g., Spinach"
+              />
+            </div>
+          )}
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-inkMuted">
+              Growth Stage
+            </label>
+            <Select
+              value={zoneGrowthStage}
+              onChange={(e) => setZoneGrowthStage(e.target.value as "CHILD" | "ADULT")}
+              aria-label="Growth stage"
+            >
+              <option value="CHILD">CHILD (Seedling)</option>
+              <option value="ADULT">ADULT (Mature)</option>
+            </Select>
+          </div>
+
+          {selectedPlantProfile && (
+            <div className="rounded-lg border border-hairline bg-canvas p-3 text-xs space-y-1.5">
+              <div className="flex items-center justify-between font-medium text-ink">
+                <span>DB Agronomic Profile: {selectedPlantProfile.name}</span>
+                <Badge variant="secondary" className="text-[10px]">
+                  {selectedPlantProfile.source_model}
+                </Badge>
+              </div>
+              <div className="grid grid-cols-2 gap-2 font-mono text-[11px] text-inkMuted">
+                <div>
+                  Child: {selectedPlantProfile.child.water_ml_per_plant.toFixed(0)} mL/plant ·{" "}
+                  {selectedPlantProfile.child.optimal_moisture_min}–
+                  {selectedPlantProfile.child.optimal_moisture_max}% ·{" "}
+                  {selectedPlantProfile.child.photoperiod_hours}h LED
+                </div>
+                <div>
+                  Adult: {selectedPlantProfile.adult.water_ml_per_plant.toFixed(0)} mL/plant ·{" "}
+                  {selectedPlantProfile.adult.optimal_moisture_min}–
+                  {selectedPlantProfile.adult.optimal_moisture_max}% ·{" "}
+                  {selectedPlantProfile.adult.photoperiod_hours}h LED
+                </div>
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="mb-1 block text-xs font-medium text-inkMuted">

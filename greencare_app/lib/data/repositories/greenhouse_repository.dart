@@ -48,6 +48,9 @@ class GreenhouseRepository extends ChangeNotifier {
   bool _coBannerDismissed = false;
   final Map<String, List<double>> _zoneTempHistories = {};
   List<double> _sharedMoistureHistory = const [];
+  final Map<String, PlantProfile> _plantProfiles = {};
+
+  Map<String, PlantProfile> get plantProfiles => Map.unmodifiable(_plantProfiles);
 
   bool get isUsingBackend => _api != null && _api.hasToken;
 
@@ -295,6 +298,14 @@ class GreenhouseRepository extends ChangeNotifier {
       ],
     );
     _notify();
+    if (isUsingBackend) {
+      final apiStage = stage == GrowthStage.seedling ? 'CHILD' : 'ADULT';
+      unawaited(
+        _api!
+            .updateZoneStage(zoneId, apiStage)
+            .catchError((_) => <String, dynamic>{}),
+      );
+    }
   }
 
   // ------------------------------------------------------------------ alerts
@@ -960,6 +971,21 @@ class GreenhouseRepository extends ChangeNotifier {
     Map<String, dynamic> liveResp, {
     List<Map<String, dynamic>>? activeAnomaliesList,
   }) {
+    final rawProfiles = liveResp['plant_profiles'];
+    if (rawProfiles is List) {
+      for (final item in rawProfiles) {
+        if (item is Map<String, dynamic>) {
+          final prof = PlantProfile.fromJson(item);
+          if (prof.id.isNotEmpty) {
+            _plantProfiles[prof.id] = prof;
+          }
+          if (prof.name.isNotEmpty) {
+            _plantProfiles[prof.name.toLowerCase()] = prof;
+          }
+        }
+      }
+    }
+
     final zonesRaw =
         (liveResp['zones'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ??
             const [];
@@ -1040,12 +1066,29 @@ class GreenhouseRepository extends ChangeNotifier {
       final stage = zMeta['growth_stage']?.toString().toUpperCase() == 'CHILD'
           ? GrowthStage.seedling
           : GrowthStage.adult;
+      final rawSpecies = zMeta['species']?.toString() ?? '';
+      final rawSpeciesName =
+          (zMeta['species_name']?.toString() ?? rawSpecies).trim();
+      final rawZoneProf = zMeta['plant_profile'];
+      final PlantProfile? zoneProfile;
+      if (rawZoneProf is Map<String, dynamic>) {
+        zoneProfile = PlantProfile.fromJson(rawZoneProf);
+        if (zoneProfile.id.isNotEmpty) {
+          _plantProfiles[zoneProfile.id] = zoneProfile;
+        }
+      } else {
+        zoneProfile = _plantProfiles[rawSpeciesName.toLowerCase()] ??
+            _plantProfiles[
+                rawSpeciesName.toLowerCase().replaceAll(RegExp(r'\s+'), '_')];
+      }
 
       zones.add(
         Zone(
           id: zid,
           code: _zoneCodeFrom(zMeta, i),
-          species: _speciesFrom(zMeta['species']?.toString() ?? ''),
+          species: _speciesFrom(rawSpeciesName.isNotEmpty ? rawSpeciesName : rawSpecies),
+          speciesName: zoneProfile?.name ?? (rawSpeciesName.isNotEmpty ? rawSpeciesName : null),
+          plantProfile: zoneProfile,
           stage: stage,
           potCount: (zMeta['plant_count'] as num?)?.toInt() ?? 12,
           soilMoisture: moisture,
@@ -1307,6 +1350,7 @@ class GreenhouseRepository extends ChangeNotifier {
 
   static PlantSpecies _speciesFrom(String raw) {
     final lower = raw.toLowerCase();
+    if (lower.contains('tomat')) return PlantSpecies.tomato;
     if (lower.contains('basil')) return PlantSpecies.basil;
     if (lower.contains('lait') || lower.contains('lettuc')) {
       return PlantSpecies.lettuce;
@@ -1317,7 +1361,10 @@ class GreenhouseRepository extends ChangeNotifier {
     if (lower.contains('poivron') || lower.contains('pepper')) {
       return PlantSpecies.pepper;
     }
-    return PlantSpecies.tomato;
+    if (lower.trim().isEmpty || lower.contains('mixed')) {
+      return PlantSpecies.tomato;
+    }
+    return PlantSpecies.other;
   }
 
   void _notify() {

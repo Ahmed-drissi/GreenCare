@@ -35,6 +35,15 @@ class UpdateUserRequest(BaseModel):
 class UpsertZoneRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=500)
+    species: str | None = Field(default=None, max_length=120)
+    plant_count: int | None = Field(default=None, ge=1, le=5000)
+    growth_stage: Literal["CHILD", "ADULT"] | None = None
+    is_active: bool | None = None
+
+
+class GeneratePlantsRequest(BaseModel):
+    use_llm: bool = False
+    plant_type: str | None = Field(default=None, max_length=120)
 
 
 @router.post("/demo-login")
@@ -131,9 +140,31 @@ def upsert_zone(
     _: AuthenticatedUser = Depends(require_admin),
     store: DataStore = Depends(get_datastore),
 ) -> dict[str, Any]:
-    """Create or update a greenhouse zone in Firestore and initialize RTDB state (Admin only)."""
-    zone = store.upsert_zone(zone_id=zone_id, name=body.name.strip(), description=body.description.strip())
+    """Create or update a greenhouse zone and persist plant type & count (Admin only)."""
+    zone = store.upsert_zone(
+        zone_id=zone_id,
+        name=body.name.strip(),
+        description=body.description.strip(),
+        species=body.species.strip() if body.species else None,
+        plant_count=body.plant_count,
+        growth_stage=body.growth_stage,
+        is_active=body.is_active,
+    )
     return {"zone": zone}
+
+
+@router.post("/plants/generate")
+def generate_plant_profiles_endpoint(
+    body: GeneratePlantsRequest,
+    _: AuthenticatedUser = Depends(require_admin),
+    store: DataStore = Depends(get_datastore),
+) -> dict[str, Any]:
+    """Generate child/adult agronomic plant profiles from JK-TK/PlantDiseaseDetection and save to DB."""
+    items = store.regenerate_plant_profiles(
+        use_llm=body.use_llm,
+        plant_type=body.plant_type,
+    )
+    return {"count": len(items), "items": items}
 
 
 @router.delete("/zones/{zone_id}")
