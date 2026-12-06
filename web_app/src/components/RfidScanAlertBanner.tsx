@@ -1,8 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { onValue, ref, update } from "firebase/database";
-import { AlertTriangle, ShieldAlert, UserCheck, X } from "lucide-react";
+import { AlertTriangle, ShieldAlert, ShieldCheck, UserCheck, X } from "lucide-react";
 import { isFirebaseConfigured, rtdb } from "@/firebase/config";
-import type { AccessZone, RfidCard, RfidLastScan } from "@/types/greencare";
+import type { RfidCard, RfidLastScan } from "@/types/greencare";
 import { RfidCardEditDialog } from "@/components/RfidCardEditDialog";
 import { Button } from "@/components/ui/button";
 import { formatMsTime } from "@/lib/utils";
@@ -11,10 +11,9 @@ export const RfidScanAlertBanner: React.FC = () => {
   const pageLoadTsRef = useRef<number>(Date.now());
   const [lastScan, setLastScan] = useState<RfidLastScan | null>(null);
   const [dismissedTs, setDismissedTs] = useState<number | null>(null);
-  const [zonesMap, setZonesMap] = useState<Record<string, AccessZone>>({});
   const [cardsMap, setCardsMap] = useState<Record<string, RfidCard>>({});
   const [editingCard, setEditingCard] = useState<RfidCard | null>(null);
-  const [blocking, setBlocking] = useState(false);
+  const [busyAction, setBusyAction] = useState<"grant" | "block" | null>(null);
 
   useEffect(() => {
     if (!isFirebaseConfigured || !rtdb) return;
@@ -26,11 +25,6 @@ export const RfidScanAlertBanner: React.FC = () => {
       }
     });
 
-    const unsubZones = onValue(ref(rtdb, "greencare/zones"), (snap) => {
-      const val = snap.val() as Record<string, AccessZone> | null;
-      setZonesMap(val || {});
-    });
-
     const unsubCards = onValue(ref(rtdb, "greencare/rfid_cards"), (snap) => {
       const val = snap.val() as Record<string, RfidCard> | null;
       setCardsMap(val || {});
@@ -38,35 +32,15 @@ export const RfidScanAlertBanner: React.FC = () => {
 
     return () => {
       unsubScan();
-      unsubZones();
       unsubCards();
     };
   }, []);
-
-  const zonesList = useMemo(
-    () =>
-      Object.entries(zonesMap).map(([id, z]) => ({
-        ...z,
-        id: z.id || z.live?.zone_id || id,
-        name: z.name || z.live?.zone_name || id,
-        is_active: z.is_active ?? true,
-        created_at: z.created_at || z.live?.last_updated || 0,
-        updated_at: z.updated_at || z.live?.last_updated || 0,
-      })),
-    [zonesMap]
-  );
 
   const isActiveAlert =
     Boolean(lastScan) &&
     lastScan!.status === "UNRECOGNIZED" &&
     lastScan!.timestamp > pageLoadTsRef.current &&
     lastScan!.timestamp !== dismissedTs;
-
-  const zoneName = useMemo(() => {
-    if (!lastScan?.zone_id) return "Unspecified Zone";
-    const z = zonesMap[lastScan.zone_id];
-    return z?.name || z?.live?.zone_name || lastScan.zone_id;
-  }, [lastScan, zonesMap]);
 
   const handleOpenAuthorize = () => {
     if (!lastScan) return;
@@ -76,31 +50,53 @@ export const RfidScanAlertBanner: React.FC = () => {
         ? { ...existing, uid: existing.uid || lastScan.uid }
         : {
             uid: lastScan.uid,
-            name: lastScan.name || "",
+            name: lastScan.name && lastScan.name !== "Unknown" ? lastScan.name : "",
             status: "UNRECOGNIZED",
-            allowed_zones: {},
             first_seen: lastScan.timestamp,
             last_seen: lastScan.timestamp,
           }
     );
   };
 
-  const handleQuickBlock = async () => {
+  const handleQuickAuthorize = async () => {
     if (!lastScan || !rtdb) return;
-    setBlocking(true);
+    setBusyAction("grant");
     try {
       const existing = cardsMap[lastScan.uid];
       await update(ref(rtdb, `greencare/rfid_cards/${lastScan.uid}`), {
         uid: lastScan.uid,
-        name: existing?.name ?? lastScan.name ?? "",
-        status: "BLOCKED",
-        allowed_zones: existing?.allowed_zones ?? null,
+        name:
+          existing?.name ||
+          (lastScan.name && lastScan.name !== "Unknown" ? lastScan.name : ""),
+        status: "AUTHORIZED",
+        allowed_zones: null,
         first_seen: existing?.first_seen || lastScan.timestamp,
         last_seen: existing?.last_seen || lastScan.timestamp,
       });
       setDismissedTs(lastScan.timestamp);
     } finally {
-      setBlocking(false);
+      setBusyAction(null);
+    }
+  };
+
+  const handleQuickBlock = async () => {
+    if (!lastScan || !rtdb) return;
+    setBusyAction("block");
+    try {
+      const existing = cardsMap[lastScan.uid];
+      await update(ref(rtdb, `greencare/rfid_cards/${lastScan.uid}`), {
+        uid: lastScan.uid,
+        name:
+          existing?.name ??
+          (lastScan.name && lastScan.name !== "Unknown" ? lastScan.name : ""),
+        status: "BLOCKED",
+        allowed_zones: null,
+        first_seen: existing?.first_seen || lastScan.timestamp,
+        last_seen: existing?.last_seen || lastScan.timestamp,
+      });
+      setDismissedTs(lastScan.timestamp);
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -125,26 +121,40 @@ export const RfidScanAlertBanner: React.FC = () => {
                 </code>
               </div>
               <p className="mt-0.5 text-xs text-inkMuted">
-                Zone: <span className="font-medium text-ink">{zoneName}</span> · Scanned at{" "}
-                {formatMsTime(lastScan.timestamp)}
+                Farm Access Gate · Scanned at {formatMsTime(lastScan.timestamp)}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" onClick={handleOpenAuthorize} className="gap-1.5">
+            <Button
+              size="sm"
+              onClick={handleQuickAuthorize}
+              disabled={busyAction !== null}
+              className="gap-1.5"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              {busyAction === "grant" ? "Granting..." : "Grant Farm Access"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleOpenAuthorize}
+              disabled={busyAction !== null}
+              className="gap-1.5"
+            >
               <UserCheck className="h-3.5 w-3.5" />
-              Authorize &amp; Assign Name
+              Assign Name
             </Button>
             <Button
               size="sm"
               variant="destructive"
               onClick={handleQuickBlock}
-              disabled={blocking}
+              disabled={busyAction !== null}
               className="gap-1.5"
             >
               <ShieldAlert className="h-3.5 w-3.5" />
-              {blocking ? "Blocking..." : "Block Tag"}
+              {busyAction === "block" ? "Blocking..." : "Block Tag"}
             </Button>
             <button
               type="button"
@@ -161,9 +171,7 @@ export const RfidScanAlertBanner: React.FC = () => {
       <RfidCardEditDialog
         open={Boolean(editingCard)}
         card={editingCard}
-        zones={zonesList}
         defaultStatus="AUTHORIZED"
-        initialZoneId={lastScan?.zone_id}
         onClose={() => setEditingCard(null)}
         onSaved={() => {
           if (lastScan) setDismissedTs(lastScan.timestamp);

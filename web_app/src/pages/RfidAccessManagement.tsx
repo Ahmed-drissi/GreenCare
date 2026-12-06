@@ -7,6 +7,7 @@ import {
   MapPin,
   Plus,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import { isFirebaseConfigured, rtdb } from "@/firebase/config";
@@ -18,7 +19,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   Table,
@@ -49,7 +49,6 @@ export const RfidAccessManagement: React.FC = () => {
 
   // Cards filters & dialogs
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
-  const [zoneFilter, setZoneFilter] = useState<string>("ALL");
   const [editingCard, setEditingCard] = useState<RfidCard | null>(null);
   const [deletingCard, setDeletingCard] = useState<RfidCard | null>(null);
   const [cardMutationBusy, setCardMutationBusy] = useState(false);
@@ -142,39 +141,27 @@ export const RfidAccessManagement: React.FC = () => {
   }, [cards]);
 
   const filteredCards = useMemo(() => {
-    return cards.filter((card) => {
-      if (statusFilter !== "ALL" && card.status !== statusFilter) return false;
-      if (zoneFilter === "NONE") {
-        const hasAny =
-          card.allowed_zones && Object.values(card.allowed_zones).some(Boolean);
-        return !hasAny;
-      }
-      if (zoneFilter !== "ALL") {
-        return Boolean(card.allowed_zones?.[zoneFilter]);
-      }
-      return true;
-    });
-  }, [cards, statusFilter, zoneFilter]);
-
-  const authorizedCountByZone = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const card of cards) {
-      if (card.status !== "AUTHORIZED" || !card.allowed_zones) continue;
-      for (const [zId, allowed] of Object.entries(card.allowed_zones)) {
-        if (allowed) {
-          counts[zId] = (counts[zId] || 0) + 1;
-        }
-      }
-    }
-    return counts;
-  }, [cards]);
-
-  const cardsReferencingDeletingZone = useMemo(() => {
-    if (!deletingZone) return [];
-    return cards.filter((c) => Boolean(c.allowed_zones?.[deletingZone.id]));
-  }, [cards, deletingZone]);
+    if (statusFilter === "ALL") return cards;
+    return cards.filter((card) => card.status === statusFilter);
+  }, [cards, statusFilter]);
 
   // Card actions
+  const handleAuthorizeCard = async (card: RfidCard) => {
+    if (!rtdb) return;
+    setActionError(null);
+    setCardMutationBusy(true);
+    try {
+      await update(ref(rtdb, `greencare/rfid_cards/${card.uid}`), {
+        status: "AUTHORIZED",
+        allowed_zones: null,
+      });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to grant access.");
+    } finally {
+      setCardMutationBusy(false);
+    }
+  };
+
   const handleBlockCard = async (card: RfidCard) => {
     if (!rtdb) return;
     setActionError(null);
@@ -182,6 +169,7 @@ export const RfidAccessManagement: React.FC = () => {
     try {
       await update(ref(rtdb, `greencare/rfid_cards/${card.uid}`), {
         status: "BLOCKED",
+        allowed_zones: null,
       });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Failed to block tag.");
@@ -280,6 +268,12 @@ export const RfidAccessManagement: React.FC = () => {
             },
             last_updated: now,
           },
+          actuator_modes: {
+            pump: "AUTO",
+            fan: "AUTO",
+            light: "AUTO",
+            rain_shelter: "AUTO",
+          },
         });
         await syncZoneToBackendApi(zoneId, {
           name: trimmedName,
@@ -313,13 +307,7 @@ export const RfidAccessManagement: React.FC = () => {
     setZoneDeletingBusy(true);
     setActionError(null);
     try {
-      const updates: Record<string, null> = {
-        [`greencare/zones/${deletingZone.id}`]: null,
-      };
-      for (const card of cardsReferencingDeletingZone) {
-        updates[`greencare/rfid_cards/${card.uid}/allowed_zones/${deletingZone.id}`] = null;
-      }
-      await update(ref(rtdb), updates);
+      await remove(ref(rtdb, `greencare/zones/${deletingZone.id}`));
       await deleteZoneFromBackendApi(deletingZone.id);
       await queryClient.invalidateQueries({ queryKey: ["live-telemetry"] });
       setDeletingZone(null);
@@ -336,7 +324,7 @@ export const RfidAccessManagement: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">RFID Access &amp; Zone Management</h1>
           <p className="text-sm text-inkMuted">
-            Real-time RFID tag authorization and facility zone access control.
+            Real-time farm-wide RFID tag authorization and greenhouse zone management.
           </p>
         </div>
         <Card>
@@ -360,8 +348,7 @@ export const RfidAccessManagement: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">RFID Access &amp; Zone Management</h1>
           <p className="text-sm text-inkMuted">
-            Authorize RFID tags, monitor unrecognized scans, and manage facility access zones in
-            real time.
+            Manage farm-wide RFID tag access in real time and configure greenhouse zones.
           </p>
         </div>
         {activeTab === "zones" && (
@@ -428,52 +415,35 @@ export const RfidAccessManagement: React.FC = () => {
         <Card>
           <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <CardTitle>RFID Cards Registry</CardTitle>
+              <CardTitle>Farm RFID Cards Registry</CardTitle>
               <CardDescription>
-                Sorted by most recently scanned. Changes sync immediately to RTDB.
+                Farm-wide access control. Authorized tags can access the entire farm.
               </CardDescription>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex flex-wrap items-center gap-1 rounded-lg border border-hairline bg-canvas p-1">
-                {(
-                  [
-                    { key: "ALL", label: "All", count: statusCounts.ALL },
-                    { key: "UNRECOGNIZED", label: "Unrecognized", count: statusCounts.UNRECOGNIZED },
-                    { key: "AUTHORIZED", label: "Authorized", count: statusCounts.AUTHORIZED },
-                    { key: "BLOCKED", label: "Blocked", count: statusCounts.BLOCKED },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    onClick={() => setStatusFilter(tab.key)}
-                    className={cn(
-                      "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                      statusFilter === tab.key
-                        ? "bg-surface text-ink shadow-sm"
-                        : "text-inkMuted hover:text-ink"
-                    )}
-                  >
-                    {tab.label} ({tab.count})
-                  </button>
-                ))}
-              </div>
-
-              <Select
-                value={zoneFilter}
-                onChange={(e) => setZoneFilter(e.target.value)}
-                className="w-44"
-                aria-label="Filter by zone"
-              >
-                <option value="ALL">All Zones</option>
-                {zones.map((z) => (
-                  <option key={z.id} value={z.id}>
-                    {z.name}
-                  </option>
-                ))}
-                <option value="NONE">No Zones Assigned</option>
-              </Select>
+            <div className="flex flex-wrap items-center gap-1 rounded-lg border border-hairline bg-canvas p-1">
+              {(
+                [
+                  { key: "ALL", label: "All", count: statusCounts.ALL },
+                  { key: "UNRECOGNIZED", label: "Unrecognized", count: statusCounts.UNRECOGNIZED },
+                  { key: "AUTHORIZED", label: "Authorized", count: statusCounts.AUTHORIZED },
+                  { key: "BLOCKED", label: "Blocked", count: statusCounts.BLOCKED },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.key)}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                    statusFilter === tab.key
+                      ? "bg-surface text-ink shadow-sm"
+                      : "text-inkMuted hover:text-ink"
+                  )}
+                >
+                  {tab.label} ({tab.count})
+                </button>
+              ))}
             </div>
           </CardHeader>
 
@@ -484,7 +454,7 @@ export const RfidAccessManagement: React.FC = () => {
                   <TableHead>UID</TableHead>
                   <TableHead>Assigned Person / Label</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead>Allowed Zones</TableHead>
+                  <TableHead>Access Scope</TableHead>
                   <TableHead>Last Seen</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
@@ -494,91 +464,86 @@ export const RfidAccessManagement: React.FC = () => {
                   <TableRow>
                     <TableCell colSpan={6} className="py-8 text-center text-sm text-inkMuted">
                       {cards.length === 0
-                        ? "No RFID cards recorded yet. Scan a tag at any zone reader to begin."
-                        : "No RFID cards match the selected filters."}
+                        ? "No RFID cards recorded yet. Scan a tag at the farm reader to begin."
+                        : "No RFID cards match the selected filter."}
                     </TableCell>
                   </TableRow>
                 ) : (
-                  filteredCards.map((card) => {
-                    const allowedZoneIds = card.allowed_zones
-                      ? Object.entries(card.allowed_zones)
-                          .filter(([, allowed]) => Boolean(allowed))
-                          .map(([zId]) => zId)
-                      : [];
-
-                    return (
-                      <TableRow key={card.uid}>
-                        <TableCell>
-                          <code className="rounded bg-surfaceMuted px-2 py-0.5 font-mono text-xs font-semibold text-ink">
-                            {card.uid}
-                          </code>
-                        </TableCell>
-                        <TableCell>
-                          {card.name ? (
-                            <span className="font-medium text-ink">{card.name}</span>
-                          ) : (
-                            <span className="italic text-inkMuted">Unassigned</span>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant={STATUS_BADGE_VARIANT[card.status] || "secondary"}>
-                            {card.status}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          {allowedZoneIds.length === 0 ? (
-                            <span className="text-xs text-inkMuted">None</span>
-                          ) : (
-                            <div className="flex flex-wrap gap-1">
-                              {allowedZoneIds.map((zId) => (
-                                <Badge key={zId} variant="secondary" className="text-[11px]">
-                                  {zonesMap[zId]?.name || zonesMap[zId]?.live?.zone_name || zId}
-                                </Badge>
-                              ))}
-                            </div>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-xs text-inkMuted">
-                          {formatMsTime(card.last_seen)}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                  filteredCards.map((card) => (
+                    <TableRow key={card.uid}>
+                      <TableCell>
+                        <code className="rounded bg-surfaceMuted px-2 py-0.5 font-mono text-xs font-semibold text-ink">
+                          {card.uid}
+                        </code>
+                      </TableCell>
+                      <TableCell>
+                        {card.name ? (
+                          <span className="font-medium text-ink">{card.name}</span>
+                        ) : (
+                          <span className="italic text-inkMuted">Unassigned</span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={STATUS_BADGE_VARIANT[card.status] || "secondary"}>
+                          {card.status}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={card.status === "AUTHORIZED" ? "default" : "secondary"}>
+                          {card.status === "AUTHORIZED" ? "Full Farm" : "Denied"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-xs text-inkMuted">
+                        {formatMsTime(card.last_seen)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {card.status !== "AUTHORIZED" && (
                             <Button
                               size="sm"
-                              variant="outline"
-                              onClick={() => setEditingCard(card)}
+                              onClick={() => handleAuthorizeCard(card)}
+                              disabled={cardMutationBusy}
                               className="h-8 gap-1 px-2.5 text-xs"
                             >
-                              <Edit3 className="h-3.5 w-3.5" />
-                              Edit / Assign
+                              <ShieldCheck className="h-3.5 w-3.5" />
+                              Grant Access
                             </Button>
-                            {card.status !== "BLOCKED" && (
-                              <Button
-                                size="sm"
-                                variant="destructive"
-                                onClick={() => handleBlockCard(card)}
-                                disabled={cardMutationBusy}
-                                className="h-8 gap-1 px-2.5 text-xs"
-                              >
-                                <ShieldAlert className="h-3.5 w-3.5" />
-                                Block
-                              </Button>
-                            )}
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setEditingCard(card)}
+                            className="h-8 gap-1 px-2.5 text-xs"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            Edit
+                          </Button>
+                          {card.status !== "BLOCKED" && (
                             <Button
                               size="sm"
-                              variant="ghost"
-                              onClick={() => setDeletingCard(card)}
+                              variant="destructive"
+                              onClick={() => handleBlockCard(card)}
                               disabled={cardMutationBusy}
-                              className="h-8 px-2 text-critical hover:bg-criticalSoft hover:text-critical"
-                              aria-label={`Delete tag ${card.uid}`}
+                              className="h-8 gap-1 px-2.5 text-xs"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <ShieldAlert className="h-3.5 w-3.5" />
+                              Block
                             </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })
+                          )}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setDeletingCard(card)}
+                            disabled={cardMutationBusy}
+                            className="h-8 px-2 text-critical hover:bg-criticalSoft hover:text-critical"
+                            aria-label={`Delete tag ${card.uid}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))
                 )}
               </TableBody>
             </Table>
@@ -588,9 +553,9 @@ export const RfidAccessManagement: React.FC = () => {
         <Card>
           <CardHeader className="flex flex-row items-center justify-between">
             <div>
-              <CardTitle>Facility Access Zones</CardTitle>
+              <CardTitle>Greenhouse Zones</CardTitle>
               <CardDescription>
-                Manage greenhouse and storage zones used for RFID access permissions.
+                Manage greenhouse zones monitored in Live Supervision.
               </CardDescription>
             </div>
             <Button size="sm" onClick={openCreateZone} className="gap-1.5">
@@ -602,10 +567,10 @@ export const RfidAccessManagement: React.FC = () => {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead>Zone ID</TableHead>
                   <TableHead>Zone Name</TableHead>
                   <TableHead>Description</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead>Authorized Cards</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
@@ -617,54 +582,53 @@ export const RfidAccessManagement: React.FC = () => {
                     </TableCell>
                   </TableRow>
                 ) : (
-                  zones.map((zone) => {
-                    const authCount = authorizedCountByZone[zone.id] || 0;
-                    return (
-                      <TableRow key={zone.id}>
-                        <TableCell className="font-medium text-ink">{zone.name}</TableCell>
-                        <TableCell className="max-w-xs truncate text-xs text-inkMuted">
-                          {zone.description || "--"}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-2.5">
-                            <Switch
-                              checked={zone.is_active}
-                              onCheckedChange={(checked) => handleToggleZoneActive(zone, checked)}
-                              aria-label={`Toggle ${zone.name} active state`}
-                            />
-                            <Badge variant={zone.is_active ? "default" : "secondary"}>
-                              {zone.is_active ? "Active" : "Inactive"}
-                            </Badge>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="water">{authCount} authorized</Badge>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => openEditZone(zone)}
-                              className="h-8 gap-1 px-2.5 text-xs"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                              Edit
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => setDeletingZone(zone)}
-                              className="h-8 px-2 text-critical hover:bg-criticalSoft hover:text-critical"
-                              aria-label={`Delete zone ${zone.name}`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })
+                  zones.map((zone) => (
+                    <TableRow key={zone.id}>
+                      <TableCell>
+                        <code className="rounded bg-surfaceMuted px-2 py-0.5 font-mono text-xs font-semibold text-ink">
+                          {zone.id}
+                        </code>
+                      </TableCell>
+                      <TableCell className="font-medium text-ink">{zone.name}</TableCell>
+                      <TableCell className="max-w-xs truncate text-xs text-inkMuted">
+                        {zone.description || "--"}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center gap-2.5">
+                          <Switch
+                            checked={zone.is_active}
+                            onCheckedChange={(checked) => handleToggleZoneActive(zone, checked)}
+                            aria-label={`Toggle ${zone.name} active state`}
+                          />
+                          <Badge variant={zone.is_active ? "default" : "secondary"}>
+                            {zone.is_active ? "Active" : "Inactive"}
+                          </Badge>
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => openEditZone(zone)}
+                            className="h-8 gap-1 px-2.5 text-xs"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            Edit
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setDeletingZone(zone)}
+                            className="h-8 px-2 text-critical hover:bg-criticalSoft hover:text-critical"
+                            aria-label={`Delete zone ${zone.name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))
                 )}
               </TableBody>
             </Table>
@@ -676,7 +640,6 @@ export const RfidAccessManagement: React.FC = () => {
       <RfidCardEditDialog
         open={Boolean(editingCard)}
         card={editingCard}
-        zones={zones}
         onClose={() => setEditingCard(null)}
       />
 
@@ -729,7 +692,7 @@ export const RfidAccessManagement: React.FC = () => {
         description={
           editingZone
             ? `Update details for ${editingZone.name}`
-            : "Create a new greenhouse or storage zone for RFID access control."
+            : "Create a new greenhouse zone for monitoring and control."
         }
       >
         <form onSubmit={handleSaveZone} className="space-y-4">
@@ -740,7 +703,7 @@ export const RfidAccessManagement: React.FC = () => {
             <Input
               value={zoneName}
               onChange={(e) => setZoneName(e.target.value)}
-              placeholder="e.g., Greenhouse A"
+              placeholder="e.g., Zone 5"
               autoFocus
             />
           </div>
@@ -760,7 +723,7 @@ export const RfidAccessManagement: React.FC = () => {
             <div>
               <div className="text-sm font-medium text-ink">Active Zone</div>
               <div className="text-xs text-inkMuted">
-                Inactive zones are marked in tag permission checklists.
+                Toggle whether this greenhouse zone is active.
               </div>
             </div>
             <Switch checked={zoneIsActive} onCheckedChange={setZoneIsActive} />
@@ -799,25 +762,10 @@ export const RfidAccessManagement: React.FC = () => {
       >
         {deletingZone && (
           <div className="space-y-4">
-            {cardsReferencingDeletingZone.length > 0 ? (
-              <div className="rounded-lg border border-warning/40 bg-warningSoft p-3 text-sm text-ink">
-                <p className="font-semibold text-warning">
-                  Warning: {cardsReferencingDeletingZone.length} RFID card
-                  {cardsReferencingDeletingZone.length === 1 ? " is" : "s are"} currently assigned
-                  to this zone.
-                </p>
-                <p className="mt-1 text-xs text-inkMuted">
-                  Deleting this zone will also remove it from{" "}
-                  <code className="font-mono">allowed_zones</code> on those cards to prevent
-                  orphaned references.
-                </p>
-              </div>
-            ) : (
-              <p className="text-sm text-inkMuted">
-                Are you sure you want to permanently delete{" "}
-                <span className="font-semibold text-ink">{deletingZone.name}</span>?
-              </p>
-            )}
+            <p className="text-sm text-inkMuted">
+              Are you sure you want to permanently delete{" "}
+              <span className="font-semibold text-ink">{deletingZone.name}</span>?
+            </p>
 
             <div className="flex justify-end gap-2">
               <Button

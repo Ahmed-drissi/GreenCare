@@ -460,21 +460,45 @@ def _esp_actuators_from_zone_acts(zone_acts: dict[str, Any] | None) -> dict[str,
     }
 
 
+_ACTUATOR_TO_ESP_KEY = {
+    "pump": "pump",
+    "ventilation": "fan",
+    "led_lights": "light",
+    "roof_hatch": "rain_shelter",
+}
+_DEFAULT_ACTUATOR_MODES = {
+    "pump": "AUTO",
+    "fan": "AUTO",
+    "light": "AUTO",
+    "rain_shelter": "AUTO",
+}
+
+
 def _zone_acts_from_esp(
     esp_acts: dict[str, Any] | None,
+    modes: dict[str, Any] | None = None,
     meta: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     acts = esp_acts or {}
+    md = modes or {}
     m = meta or {}
     pump_state = str(acts.get("pump", "OFF")).upper() == "ON"
     fan_state = str(acts.get("fan", "OFF")).upper() == "ON"
     light_state = str(acts.get("light", "OFF")).upper() == "ON"
-    shelter_open = str(acts.get("rain_shelter", "Closed")).lower() == "open"
+    shelter_open = str(acts.get("rain_shelter", "Closed")).strip().lower().startswith("open")
+
+    pump_auto = str(md.get("pump", "AUTO")).upper() != "MANUAL"
+    roof_auto = str(md.get("rain_shelter", "AUTO")).upper() != "MANUAL"
+    vent_auto = str(md.get("fan", "AUTO")).upper() != "MANUAL"
+    led_auto = str(md.get("light", "AUTO")).upper() != "MANUAL"
+    led_meta_mode = m.get("led_lights", {}).get("mode")
+    led_mode = "MANUAL" if not led_auto else (led_meta_mode if led_meta_mode and str(led_meta_mode).startswith("AUTO") else "AUTO_16H")
+
     return {
-        "pump": {"auto_cutoff_sec": 30, "started_at": None, **m.get("pump", {}), "state": pump_state},
-        "roof_hatch": {**m.get("roof_hatch", {}), "state": shelter_open},
-        "ventilation": {**m.get("ventilation", {}), "state": fan_state},
-        "led_lights": {"mode": "AUTO_16H", **m.get("led_lights", {}), "state": light_state},
+        "pump": {"auto_cutoff_sec": 30, "started_at": None, **m.get("pump", {}), "state": pump_state, "is_auto": pump_auto},
+        "roof_hatch": {**m.get("roof_hatch", {}), "state": shelter_open, "is_auto": roof_auto},
+        "ventilation": {**m.get("ventilation", {}), "state": fan_state, "is_auto": vent_auto},
+        "led_lights": {**m.get("led_lights", {}), "mode": led_mode, "state": light_state, "is_auto": led_auto},
     }
 
 
@@ -596,7 +620,10 @@ class DataStore:
                     rain=bool(tel.get("rain", False)),
                     zone_acts=acts,
                 )
-                zones_ref.child(zid).set({"live": live_payload})
+                zones_ref.child(zid).set({
+                    "live": live_payload,
+                    "actuator_modes": dict(_DEFAULT_ACTUATOR_MODES),
+                })
 
     def _load_or_seed_local(self) -> None:
         with self._lock:
@@ -665,7 +692,18 @@ class DataStore:
                     zone_acts=zone_acts,
                     now_sec=now_sec,
                 )
-            fb_rtdb.reference(f"greencare/zones/{zone_id}/live").set(live_payload)
+            live_ref = fb_rtdb.reference(f"greencare/zones/{zone_id}/live")
+            if "sensors" in payload and "actuators" in payload and isinstance(live_ref.child("actuators").get(), dict):
+                live_ref.update(
+                    {
+                        "zone_id": live_payload["zone_id"],
+                        "zone_name": live_payload["zone_name"],
+                        "sensors": live_payload["sensors"],
+                        "last_updated": live_payload["last_updated"],
+                    }
+                )
+            else:
+                live_ref.set(live_payload)
             return copy.deepcopy(live_payload)
         with self._lock:
             self._state["rtdb"]["live_telemetry"][zone_id] = copy.deepcopy(payload)
@@ -675,10 +713,13 @@ class DataStore:
     def get_actuators(self, zone_id: str | None = None) -> dict[str, Any]:
         if self._firebase_ready:
             if zone_id:
-                esp_acts = fb_rtdb.reference(f"greencare/zones/{zone_id}/live/actuators").get() or {}
+                zdoc = fb_rtdb.reference(f"greencare/zones/{zone_id}").get() or {}
+                live = zdoc.get("live") if isinstance(zdoc, dict) and isinstance(zdoc.get("live"), dict) else {}
+                esp_acts = live.get("actuators") if isinstance(live.get("actuators"), dict) else {}
+                modes = zdoc.get("actuator_modes") if isinstance(zdoc, dict) and isinstance(zdoc.get("actuator_modes"), dict) else {}
                 with self._lock:
                     meta = copy.deepcopy(self._actuator_meta.get(zone_id, {}))
-                return _zone_acts_from_esp(esp_acts, meta)
+                return _zone_acts_from_esp(esp_acts, modes=modes, meta=meta)
             raw_zones = fb_rtdb.reference("greencare/zones").get() or {}
             if not isinstance(raw_zones, dict):
                 return {}
@@ -689,7 +730,8 @@ class DataStore:
                         continue
                     live = zdoc.get("live") if isinstance(zdoc.get("live"), dict) else {}
                     esp_acts = live.get("actuators") if isinstance(live.get("actuators"), dict) else {}
-                    result[zid] = _zone_acts_from_esp(esp_acts, copy.deepcopy(self._actuator_meta.get(zid, {})))
+                    modes = zdoc.get("actuator_modes") if isinstance(zdoc.get("actuator_modes"), dict) else {}
+                    result[zid] = _zone_acts_from_esp(esp_acts, modes=modes, meta=copy.deepcopy(self._actuator_meta.get(zid, {})))
             return result
         with self._lock:
             data = self._state["rtdb"]["actuators"]
@@ -704,18 +746,31 @@ class DataStore:
                 act_meta = zone_meta.setdefault(actuator_name, {})
                 act_meta.update(payload)
 
-            if "state" in payload:
+            esp_key = _ACTUATOR_TO_ESP_KEY.get(actuator_name)
+            next_is_auto: bool | None = None
+            if "is_auto" in payload and payload["is_auto"] is not None:
+                next_is_auto = bool(payload["is_auto"])
+            elif actuator_name == "led_lights" and "mode" in payload and payload["mode"] is not None:
+                next_is_auto = not str(payload["mode"]).upper().startswith("MANUAL")
+
+            if "state" in payload and payload["state"] is not None:
                 state_val = bool(payload["state"])
-                esp_key_map = {
-                    "pump": ("pump", "ON" if state_val else "OFF"),
-                    "ventilation": ("fan", "ON" if state_val else "OFF"),
-                    "led_lights": ("light", "ON" if state_val else "OFF"),
-                    "roof_hatch": ("rain_shelter", "Open" if state_val else "Closed"),
+                esp_val_map = {
+                    "pump": "ON" if state_val else "OFF",
+                    "ventilation": "ON" if state_val else "OFF",
+                    "led_lights": "ON" if state_val else "OFF",
+                    "roof_hatch": "Open" if state_val else "Closed",
                 }
-                if actuator_name in esp_key_map:
-                    esp_key, esp_val = esp_key_map[actuator_name]
-                    fb_rtdb.reference(f"greencare/zones/{zone_id}/live/actuators").update({esp_key: esp_val})
+                if esp_key and actuator_name in esp_val_map:
+                    fb_rtdb.reference(f"greencare/zones/{zone_id}/live/actuators").update(
+                        {esp_key: esp_val_map[actuator_name]}
+                    )
                     fb_rtdb.reference(f"greencare/zones/{zone_id}/live/last_updated").set(int(time.time() * 1000))
+
+            if esp_key and next_is_auto is not None:
+                fb_rtdb.reference(f"greencare/zones/{zone_id}/actuator_modes").update(
+                    {esp_key: "AUTO" if next_is_auto else "MANUAL"}
+                )
             return self.get_actuators(zone_id).get(actuator_name, payload)
         with self._lock:
             zone_acts = self._state["rtdb"]["actuators"].setdefault(zone_id, {})
@@ -860,6 +915,8 @@ class DataStore:
                 zone_ref.child("live").set(default_live)
             else:
                 zone_ref.child("live").update({"zone_id": zone_id, "zone_name": name})
+            if not isinstance(existing.get("actuator_modes") if isinstance(existing, dict) else None, dict):
+                zone_ref.child("actuator_modes").set(dict(_DEFAULT_ACTUATOR_MODES))
             return self._normalize_zone_meta(zone_id, {**(existing if isinstance(existing, dict) else {}), "id": zone_id, "name": name, "description": description})
 
         with self._lock:

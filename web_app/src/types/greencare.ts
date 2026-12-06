@@ -24,10 +24,10 @@ export interface LiveTelemetryReading {
 }
 
 export interface ZoneActuators {
-  pump: { state: boolean; auto_cutoff_sec: number; started_at?: number | null };
-  roof_hatch: { state: boolean };
-  ventilation: { state: boolean };
-  led_lights: { state: boolean; mode: "AUTO_16H" | "AUTO_14H" | "MANUAL" };
+  pump: { state: boolean; auto_cutoff_sec: number; started_at?: number | null; is_auto?: boolean };
+  roof_hatch: { state: boolean; is_auto?: boolean };
+  ventilation: { state: boolean; is_auto?: boolean };
+  led_lights: { state: boolean; mode: "AUTO_16H" | "AUTO_14H" | "MANUAL"; is_auto?: boolean };
 }
 
 export interface ActiveAnomaly {
@@ -146,7 +146,6 @@ export interface RfidCard {
   uid: string;
   name: string;
   status: RfidCardStatus;
-  allowed_zones?: Record<string, boolean>;
   first_seen: number;
   last_seen: number;
 }

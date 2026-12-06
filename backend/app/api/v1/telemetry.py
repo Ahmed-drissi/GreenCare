@@ -26,7 +26,7 @@ ALLOWED_ACTUATORS = {"pump", "roof_hatch", "ventilation", "led_lights"}
 
 
 class ActuatorUpdateRequest(BaseModel):
-    state: bool
+    state: bool | None = None
     auto_cutoff_sec: int | None = Field(default=None, ge=5, le=90)
     mode: Literal["AUTO_16H", "AUTO_14H", "MANUAL"] | None = None
     is_auto: bool | None = None
@@ -133,9 +133,15 @@ def update_zone_actuator(
     if not live:
         raise HTTPException(status_code=404, detail=f"Zone '{zone_id}' not found")
 
-    payload: dict[str, Any] = {"state": body.state}
+    payload: dict[str, Any] = {}
+    if body.state is not None:
+        payload["state"] = body.state
     if body.is_auto is not None:
         payload["is_auto"] = body.is_auto
+    elif actuator == "led_lights" and body.mode is not None:
+        payload["is_auto"] = body.mode.startswith("AUTO")
+    elif body.state is not None:
+        payload["is_auto"] = False
 
     if actuator == "pump":
         if body.state and float(live.get("water_tank_level", 0.0)) < 10.0:
@@ -145,14 +151,23 @@ def update_zone_actuator(
             )
         if body.auto_cutoff_sec is not None:
             payload["auto_cutoff_sec"] = body.auto_cutoff_sec
-        payload["started_at"] = int(time.time()) if body.state else None
-        payload["is_emergency"] = False
+        if body.state is not None:
+            payload["started_at"] = int(time.time()) if body.state else None
+            payload["is_emergency"] = False
 
-    if actuator == "led_lights" and body.mode is not None:
-        payload["mode"] = body.mode
+    if actuator == "led_lights":
+        if body.mode is not None:
+            payload["mode"] = body.mode
+        elif body.is_auto is True:
+            payload["mode"] = "AUTO_16H"
+        elif payload.get("is_auto") is False:
+            payload["mode"] = "MANUAL"
+
+    if not payload:
+        raise HTTPException(status_code=400, detail="No actuator updates provided")
 
     updated = store.update_actuator(zone_id, actuator, payload)
-    if body.is_auto is True:
+    if payload.get("is_auto") is True:
         evaluate_esp32_automation(store=store)
         updated = store.get_actuators(zone_id).get(actuator, updated)
     return {"zone_id": zone_id, "actuator": actuator, "data": updated}

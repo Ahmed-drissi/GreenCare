@@ -96,22 +96,29 @@ function parseRtdbZonesSnapshot(
     }
 
     const espActs = live.actuators;
+    const espModes = zdoc.actuator_modes && typeof zdoc.actuator_modes === "object" ? zdoc.actuator_modes : {};
+    const isAutoMode = (key: string) => String(espModes[key] ?? "AUTO").toUpperCase() !== "MANUAL";
     if (espActs && typeof espActs === "object") {
+      const ledAuto = isAutoMode("light");
       actuators[zid] = {
         pump: {
           state: String(espActs.pump || "OFF").toUpperCase() === "ON",
           auto_cutoff_sec: 30,
           started_at: null,
+          is_auto: isAutoMode("pump"),
         },
         ventilation: {
           state: String(espActs.fan || "OFF").toUpperCase() === "ON",
+          is_auto: isAutoMode("fan"),
         },
         led_lights: {
           state: String(espActs.light || "OFF").toUpperCase() === "ON",
-          mode: "AUTO_16H",
+          mode: ledAuto ? "AUTO_16H" : "MANUAL",
+          is_auto: ledAuto,
         },
         roof_hatch: {
-          state: String(espActs.rain_shelter || "Closed").toLowerCase() === "open",
+          state: String(espActs.rain_shelter || "Closed").trim().toLowerCase().startsWith("open"),
+          is_auto: isAutoMode("rain_shelter"),
         },
       };
     }
@@ -120,6 +127,49 @@ function parseRtdbZonesSnapshot(
   zones.sort((a, b) => a.id.localeCompare(b.id));
   return { zones, live_telemetry, actuators };
 }
+
+interface ActuatorModeToggleProps {
+  isAuto: boolean;
+  disabled?: boolean;
+  onChange: (isAuto: boolean) => void;
+  label: string;
+}
+
+const ActuatorModeToggle: React.FC<ActuatorModeToggleProps> = ({
+  isAuto,
+  disabled,
+  onChange,
+  label,
+}) => (
+  <div
+    role="group"
+    aria-label={`${label} control mode`}
+    className="inline-flex rounded-lg border border-hairline bg-surface p-0.5"
+  >
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() => onChange(true)}
+      className={cn(
+        "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+        isAuto ? "bg-accentSoft text-accent" : "text-inkMuted hover:text-ink"
+      )}
+    >
+      Auto
+    </button>
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() => onChange(false)}
+      className={cn(
+        "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+        !isAuto ? "bg-warningSoft text-warning" : "text-inkMuted hover:text-ink"
+      )}
+    >
+      Manual
+    </button>
+  </div>
+);
 
 export const Supervision: React.FC = () => {
   const queryClient = useQueryClient();
@@ -199,12 +249,39 @@ export const Supervision: React.FC = () => {
   const handleToggleActuator = async (
     actuator: "pump" | "roof_hatch" | "ventilation" | "led_lights",
     nextState: boolean,
-    extra?: { auto_cutoff_sec?: number; mode?: "AUTO_16H" | "AUTO_14H" | "MANUAL" }
+    extra?: { is_auto?: boolean; auto_cutoff_sec?: number; mode?: "AUTO_16H" | "AUTO_14H" | "MANUAL" }
   ) => {
     setActionError(null);
     setUpdatingKey(`${selectedZone}:${actuator}`);
     try {
-      await updateActuatorApi(selectedZone, actuator, { state: nextState, ...extra });
+      await updateActuatorApi(selectedZone, actuator, {
+        state: nextState,
+        is_auto: extra?.is_auto ?? false,
+        ...extra,
+      });
+      if (!isFirebaseConfigured || !rtdb) {
+        await queryClient.invalidateQueries({ queryKey: ["live-telemetry"] });
+      }
+    } catch (err) {
+      setActionError(getApiErrorMessage(err));
+    } finally {
+      setUpdatingKey(null);
+    }
+  };
+
+  const handleSetActuatorMode = async (
+    actuator: "pump" | "roof_hatch" | "ventilation" | "led_lights",
+    isAuto: boolean
+  ) => {
+    setActionError(null);
+    setUpdatingKey(`${selectedZone}:${actuator}`);
+    try {
+      await updateActuatorApi(selectedZone, actuator, {
+        is_auto: isAuto,
+        ...(actuator === "led_lights"
+          ? { mode: isAuto ? "AUTO_16H" : "MANUAL" }
+          : {}),
+      });
       if (!isFirebaseConfigured || !rtdb) {
         await queryClient.invalidateQueries({ queryKey: ["live-telemetry"] });
       }
@@ -418,10 +495,13 @@ export const Supervision: React.FC = () => {
                   <Droplet className="h-5 w-5" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-ink">Irrigation Pump</span>
                     <Badge variant={actuators?.pump.state ? "water" : "secondary"}>
                       {actuators?.pump.state ? "ACTIVE" : "IDLE"}
+                    </Badge>
+                    <Badge variant={actuators?.pump.is_auto !== false ? "default" : "warning"}>
+                      {actuators?.pump.is_auto !== false ? "AUTO" : "MANUAL"}
                     </Badge>
                   </div>
                   <p className="mt-0.5 text-xs text-inkMuted">
@@ -429,7 +509,13 @@ export const Supervision: React.FC = () => {
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <ActuatorModeToggle
+                  label="Irrigation Pump"
+                  isAuto={actuators?.pump.is_auto !== false}
+                  disabled={updatingKey === `${selectedZone}:pump`}
+                  onChange={(auto) => handleSetActuatorMode("pump", auto)}
+                />
                 <Select
                   value={String(pumpDuration)}
                   onChange={(e) => setPumpDuration(Number(e.target.value))}
@@ -446,7 +532,10 @@ export const Supervision: React.FC = () => {
                   checked={Boolean(actuators?.pump.state)}
                   disabled={updatingKey === `${selectedZone}:pump`}
                   onCheckedChange={(checked) =>
-                    handleToggleActuator("pump", checked, { auto_cutoff_sec: pumpDuration })
+                    handleToggleActuator("pump", checked, {
+                      is_auto: false,
+                      auto_cutoff_sec: pumpDuration,
+                    })
                   }
                   aria-label="Toggle irrigation pump"
                 />
@@ -454,45 +543,75 @@ export const Supervision: React.FC = () => {
             </div>
 
             {/* Roof Hatch */}
-            <div className="flex items-center justify-between rounded-xl border border-hairline bg-canvas p-4">
+            <div className="flex flex-col gap-3 rounded-xl border border-hairline bg-canvas p-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-3">
                 <div className="rounded-lg bg-surfaceMuted p-2.5 text-ink">
                   <PanelTopOpen className="h-5 w-5" />
                 </div>
                 <div>
-                  <div className="font-semibold text-ink">Roof Hatch</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-ink">Roof Hatch</span>
+                    <Badge variant={actuators?.roof_hatch.is_auto !== false ? "default" : "warning"}>
+                      {actuators?.roof_hatch.is_auto !== false ? "AUTO" : "MANUAL"}
+                    </Badge>
+                  </div>
                   <div className="text-xs text-inkMuted">
                     {actuators?.roof_hatch.state ? "Open for passive cooling / rain intake" : "Closed"}
                   </div>
                 </div>
               </div>
-              <Switch
-                checked={Boolean(actuators?.roof_hatch.state)}
-                disabled={updatingKey === `${selectedZone}:roof_hatch`}
-                onCheckedChange={(checked) => handleToggleActuator("roof_hatch", checked)}
-                aria-label="Toggle roof hatch"
-              />
+              <div className="flex items-center gap-3">
+                <ActuatorModeToggle
+                  label="Roof Hatch"
+                  isAuto={actuators?.roof_hatch.is_auto !== false}
+                  disabled={updatingKey === `${selectedZone}:roof_hatch`}
+                  onChange={(auto) => handleSetActuatorMode("roof_hatch", auto)}
+                />
+                <Switch
+                  checked={Boolean(actuators?.roof_hatch.state)}
+                  disabled={updatingKey === `${selectedZone}:roof_hatch`}
+                  onCheckedChange={(checked) =>
+                    handleToggleActuator("roof_hatch", checked, { is_auto: false })
+                  }
+                  aria-label="Toggle roof hatch"
+                />
+              </div>
             </div>
 
             {/* Ventilation */}
-            <div className="flex items-center justify-between rounded-xl border border-hairline bg-canvas p-4">
+            <div className="flex flex-col gap-3 rounded-xl border border-hairline bg-canvas p-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-3">
                 <div className="rounded-lg bg-surfaceMuted p-2.5 text-ink">
                   <Fan className="h-5 w-5" />
                 </div>
                 <div>
-                  <div className="font-semibold text-ink">Air Ventilation</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-ink">Air Ventilation</span>
+                    <Badge variant={actuators?.ventilation.is_auto !== false ? "default" : "warning"}>
+                      {actuators?.ventilation.is_auto !== false ? "AUTO" : "MANUAL"}
+                    </Badge>
+                  </div>
                   <div className="text-xs text-inkMuted">
                     {actuators?.ventilation.state ? "Extracting excess heat & humidity" : "Standby"}
                   </div>
                 </div>
               </div>
-              <Switch
-                checked={Boolean(actuators?.ventilation.state)}
-                disabled={updatingKey === `${selectedZone}:ventilation`}
-                onCheckedChange={(checked) => handleToggleActuator("ventilation", checked)}
-                aria-label="Toggle ventilation"
-              />
+              <div className="flex items-center gap-3">
+                <ActuatorModeToggle
+                  label="Air Ventilation"
+                  isAuto={actuators?.ventilation.is_auto !== false}
+                  disabled={updatingKey === `${selectedZone}:ventilation`}
+                  onChange={(auto) => handleSetActuatorMode("ventilation", auto)}
+                />
+                <Switch
+                  checked={Boolean(actuators?.ventilation.state)}
+                  disabled={updatingKey === `${selectedZone}:ventilation`}
+                  onCheckedChange={(checked) =>
+                    handleToggleActuator("ventilation", checked, { is_auto: false })
+                  }
+                  aria-label="Toggle ventilation"
+                />
+              </div>
             </div>
 
             {/* LED Grow Lights */}
@@ -502,20 +621,33 @@ export const Supervision: React.FC = () => {
                   <Lightbulb className="h-5 w-5" />
                 </div>
                 <div>
-                  <div className="font-semibold text-ink">Supplemental LED Lights</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-ink">Supplemental LED Lights</span>
+                    <Badge variant={actuators?.led_lights.is_auto !== false ? "default" : "warning"}>
+                      {actuators?.led_lights.is_auto !== false ? "AUTO" : "MANUAL"}
+                    </Badge>
+                  </div>
                   <div className="text-xs text-inkMuted">
                     Photoperiod policy: {actuators?.led_lights.mode || "AUTO_16H"}
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <ActuatorModeToggle
+                  label="Supplemental LED Lights"
+                  isAuto={actuators?.led_lights.is_auto !== false}
+                  disabled={updatingKey === `${selectedZone}:led_lights`}
+                  onChange={(auto) => handleSetActuatorMode("led_lights", auto)}
+                />
                 <Select
                   value={actuators?.led_lights.mode || "AUTO_16H"}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const mode = e.target.value as "AUTO_16H" | "AUTO_14H" | "MANUAL";
                     handleToggleActuator("led_lights", Boolean(actuators?.led_lights.state), {
-                      mode: e.target.value as "AUTO_16H" | "AUTO_14H" | "MANUAL",
-                    })
-                  }
+                      mode,
+                      is_auto: mode !== "MANUAL",
+                    });
+                  }}
                   className="h-9 w-32 font-mono text-xs"
                   aria-label="LED photoperiod mode"
                 >
@@ -526,7 +658,12 @@ export const Supervision: React.FC = () => {
                 <Switch
                   checked={Boolean(actuators?.led_lights.state)}
                   disabled={updatingKey === `${selectedZone}:led_lights`}
-                  onCheckedChange={(checked) => handleToggleActuator("led_lights", checked)}
+                  onCheckedChange={(checked) =>
+                    handleToggleActuator("led_lights", checked, {
+                      is_auto: false,
+                      mode: "MANUAL",
+                    })
+                  }
                   aria-label="Toggle LED lights"
                 />
               </div>

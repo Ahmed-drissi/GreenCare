@@ -85,7 +85,12 @@ export async function fetchLiveSnapshotApi() {
 export async function updateActuatorApi(
   zoneId: string,
   actuator: "pump" | "roof_hatch" | "ventilation" | "led_lights",
-  payload: { state: boolean; auto_cutoff_sec?: number; mode?: "AUTO_16H" | "AUTO_14H" | "MANUAL" }
+  payload: {
+    state?: boolean;
+    is_auto?: boolean;
+    auto_cutoff_sec?: number;
+    mode?: "AUTO_16H" | "AUTO_14H" | "MANUAL";
+  }
 ) {
   const { data } = await apiClient.post(`/telemetry/actuators/${zoneId}/${actuator}`, payload);
   return data;
