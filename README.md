@@ -15,7 +15,7 @@ flowchart LR
 
     Clients["Flutter grower app<br/>React admin dashboard"]
 
-    subgraph Backend["Backend services"]  
+    subgraph Backend["Backend services"]
         API["FastAPI<br/>/api/v1 · port 8000"]
         Auth["Token verification<br/>and role checks"]
         Telemetry["Telemetry and actuator control<br/>Simulation · archiving"]
@@ -166,6 +166,7 @@ For the Android emulator, use `http://10.0.2.2:8000/api/v1`. For a physical devi
 | [`web_app/`](web_app/) | React and TypeScript administration dashboard |
 | [`greencare_app/`](greencare_app/) | Flutter app, on-device diagnostic model, and client tests |
 | [`plant anomaly detection model/`](plant%20anomaly%20detection%20model/) | Model training and export assets, plus standalone camera inference scripts |
+| [`firmware/`](firmware/) | ESP32 Firebase RTDB zone controller (`GREENCARE_RTDB`) and Arduino UNO 2WD line-following robot (`2WD`) sketches |
 
 ## Development checks
 
