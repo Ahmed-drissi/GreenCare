@@ -15,7 +15,7 @@ flowchart LR
 
     Clients["Flutter grower app<br/>React admin dashboard"]
 
-    subgraph Backend["Backend services"]
+    subgraph Backend["Backend services"]  
         API["FastAPI<br/>/api/v1 · port 8000"]
         Auth["Token verification<br/>and role checks"]
         Telemetry["Telemetry and actuator control<br/>Simulation · archiving"]
@@ -176,3 +176,101 @@ Run each command from its component directory after installing the dependencies 
 | Backend | `uv pip install -r requirements-dev.txt`, then `python -m pytest`. Set `TEST_HISTORY_DATABASE_URL` to run the PostgreSQL integration test in a temporary schema. |
 | React dashboard | `npm run build` |
 | Flutter app | `flutter analyze` and `flutter test` |
+
+## Hardware & Firmware
+
+The [`firmware/`](firmware/) directory contains the embedded sketches for physical greenhouse deployment:
+
+1. **ESP32 Zone Controller (`firmware/GREENCARE_RTDB/GREENCARE_RTDB.ino`)**
+   - **Sensors & Peripherals:** Reads temperature/humidity (`DHT22`), soil moisture, rain sensor, air quality (`MQ-7`), light (`LDR`), `MFRC522` RFID reader, and a `16x2 I2C LCD`.
+   - **Actuators:** Controls a water pump relay, ventilation fan relay, grow light relay, and servo-driven rain shelter.
+   - **Dual Control Mode:** Listens to `/greencare/zones/{ZONE_ID}` via a non-blocking Firebase RTDB stream. Each actuator independently supports `AUTO` (local sensor threshold rules) and `MANUAL` (direct app/dashboard override).
+   - **RFID Access Control:** Validates scanned tags against `/greencare/rfid_cards/{UID}` (plus a local `MASTER_UID` fallback) and logs every scan to `/greencare/rfid_last_scan`.
+
+2. **2WD Inspection Shuttle Robot (`firmware/2WD/2WD.ino`)**
+   - **Hardware:** Arduino UNO, `L298N` motor driver (`ENA=5, IN1=7, IN2=6, IN3=8, IN4=9, ENB=10`), and two `TCRT5000` IR line sensors (`A3` Left, `A2` Right; `HIGH` on black line, `LOW` on white background).
+   - **Motion Profile:** Advances along a black guide line in `~5 cm` steps (`220 ms` drive) followed by `5 s` pauses (`5000 ms`) so the onboard Raspberry Pi camera can capture sharp still images of plants without motion blur.
+   - **2-Lap Autonomous Routine:** Detects white end-of-line markers (`100 ms` confirmation), executes a calibrated `180°` turn (`570 ms` spin + post-turn line re-acquisition lock), and emits UART status events (`START_LAP_1`, `LAP_1_DONE:STOP_CAPTURE`, `START_LAP_2`, `LAP_2_DONE:STOP_CAPTURE`, `DAILY_LIMIT_REACHED`).
+
+### ESP32, Firebase & App Communication Schema
+
+```mermaid
+flowchart LR
+    accTitle: ESP32, Firebase RTDB, and Client App communication flow
+    accDescr: Shows bi-directional real-time data flow between ESP32 hardware peripherals, Firebase Realtime Database paths, and the Flutter/React apps.
+
+    subgraph Hardware["ESP32 Zone 1 Controller"]
+        Sensors["Sensors<br/>DHT22 · Soil · Rain · MQ-7 · LDR"]
+        RFID["MFRC522 RFID Reader"]
+        Logic["Control Loop<br/>AUTO thresholds vs MANUAL override"]
+        Actuators["Actuators & Display<br/>Pump · Fan · Light · Rain Servo · LCD"]
+    end
+
+    subgraph RTDB["Firebase Realtime Database (/greencare)"]
+        LiveSensors["/zones/zone_1/live/sensors<br/>temp, humidity, soil, rain, gas, light"]
+        LiveActs["/zones/zone_1/live/actuators<br/>pump, fan, light, rain_shelter"]
+        Modes["/zones/zone_1/actuator_modes<br/>AUTO | MANUAL"]
+        RFIDCards["/rfid_cards/{UID}<br/>AUTHORIZED | BLOCKED"]
+        RFIDLog["/rfid_last_scan<br/>uid, name, granted, timestamp"]
+    end
+
+    subgraph Apps["Client Applications"]
+        Clients["Flutter Grower App<br/>React Admin Dashboard"]
+    end
+
+    Sensors -->|"Every 2s"| Logic
+    Logic -->|"updateNode (sensors)"| LiveSensors
+    Logic -->|"updateNode (when AUTO)"| LiveActs
+    Modes -->|"RTDB Stream (real-time)"| Logic
+    LiveActs -->|"RTDB Stream (when MANUAL)"| Logic
+    Logic --> Actuators
+
+    RFID -->|"Query UID"| RFIDCards
+    RFIDCards -->|"Access status"| RFID
+    RFID -->|"Log scan event"| RFIDLog
+
+    LiveSensors -->|"Live telemetry"| Clients
+    LiveActs -->|"Live state"| Clients
+    RFIDLog -->|"Access alerts"| Clients
+    Clients -->|"Set AUTO / MANUAL & ON / OFF"| Modes
+    Clients -->|"Manual commands"| LiveActs
+```
+
+### 2WD Inspection Robot Path & Lap Schema
+
+```mermaid
+flowchart LR
+    accTitle: 2WD autonomous plant inspection robot path
+    accDescr: Depicts the two-lap shuttle trajectory along the black line between Start and Destination with 5 cm step-and-pause intervals and 180-degree turns.
+
+    subgraph Track["Greenhouse Plant Row Track (Black Line on White Floor)"]
+        direction LR
+        Start(["<b>START ZONE</b><br/>White Marker<br/>(Both IR = LOW)"])
+        Step1["Step 1 (~5 cm)<br/>Drive 220 ms"]
+        Pause1["Pause 5 s<br/>📸 Pi Camera Capture"]
+        StepN["Step N (~5 cm)<br/>IR Line Tracking<br/>L=A3, R=A2"]
+        Dest(["<b>DESTINATION ZONE</b><br/>White Marker<br/>(100 ms confirm)"])
+    end
+
+    Start -->|"START_LAP_1"| Step1
+    Step1 --> Pause1
+    Pause1 -->|"Repeat along row"| StepN
+    StepN -->|"End of black tape"| Dest
+    Dest -->|"180° Spin (570 ms)<br/>+ Line Re-lock"| StepN
+    StepN -->|"Return to Start"| Start
+    Start -->|"LAP_1_DONE:STOP_CAPTURE<br/>180° Turn -> START_LAP_2"| Step1
+    Start -->|"LAP_2_DONE:STOP_CAPTURE<br/>DAILY_LIMIT_REACHED -> Stop"| Halt(["<b>IDLE / COMPLETE</b>"])
+```
+````
+
+---
+
+### 2. Add `firmware/` to the Repository Layout Table
+**Where:** Inside `## Repository layout`, right **after** the `greencare_app/` row:
+> `| [`greencare_app/`](greencare_app/) | Flutter app, on-device diagnostic model, and client tests |`[cite: 3]
+
+**Paste this single row right after that line:**
+
+```markdown
+| [`firmware/`](firmware/) | ESP32 Firebase RTDB zone controller (`GREENCARE_RTDB`) and Arduino UNO 2WD line-following robot (`2WD`) sketches |
+```
