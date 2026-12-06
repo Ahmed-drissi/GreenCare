@@ -972,12 +972,46 @@ class GreenhouseRepository extends ChangeNotifier {
     for (var i = 0; i < zonesRaw.length; i++) {
       final zMeta = zonesRaw[i];
       final zid = zMeta['id'].toString();
-      final reading =
+      final rawReading =
           (liveMap[zid] as Map<String, dynamic>?) ?? const <String, dynamic>{};
-      final temp = (reading['temperature'] as num?)?.toDouble() ?? 24.0;
-      final hum = (reading['air_humidity'] as num?)?.toDouble() ?? 62.0;
-      final lux = (reading['luminosity'] as num?)?.toDouble() ?? 4500.0;
-      final moisture = (reading['soil_moisture'] as num?)?.toDouble() ?? 50.0;
+      final nestedLive = rawReading['live'] is Map<String, dynamic>
+          ? rawReading['live'] as Map<String, dynamic>
+          : rawReading;
+      final sensors = nestedLive['sensors'] is Map<String, dynamic>
+          ? nestedLive['sensors'] as Map<String, dynamic>
+          : null;
+
+      final temp = (sensors?['temperature_c'] as num?)?.toDouble() ??
+          (nestedLive['temperature'] as num?)?.toDouble() ??
+          24.0;
+      final hum = (sensors?['humidity_percent'] as num?)?.toDouble() ??
+          (nestedLive['air_humidity'] as num?)?.toDouble() ??
+          62.0;
+      final lightStatus = (sensors?['light_status'] ??
+              nestedLive['light_status'] ??
+              'Bright')
+          .toString();
+      final lux = (nestedLive['luminosity'] as num?)?.toDouble() ??
+          (lightStatus.toLowerCase().contains('bright')
+              ? 6500.0
+              : lightStatus.toLowerCase().contains('dim')
+                  ? 2200.0
+                  : 300.0);
+
+      final soilStatusRaw =
+          (sensors?['soil_status'] ?? nestedLive['soil_status'] ?? '')
+              .toString()
+              .trim();
+      final SoilStatus soilStatus;
+      final double moisture;
+      if (soilStatusRaw.isNotEmpty) {
+        final isDry = soilStatusRaw.toLowerCase().contains('dry');
+        soilStatus = isDry ? SoilStatus.dry : SoilStatus.wet;
+        moisture = isDry ? 20.0 : 75.0;
+      } else {
+        moisture = (nestedLive['soil_moisture'] as num?)?.toDouble() ?? 50.0;
+        soilStatus = moisture < 45 ? SoilStatus.dry : SoilStatus.wet;
+      }
 
       final hist = List<double>.of(_zoneTempHistories[zid] ?? const []);
       if (hist.isEmpty) {
@@ -1000,11 +1034,13 @@ class GreenhouseRepository extends ChangeNotifier {
           stage: stage,
           potCount: (zMeta['plant_count'] as num?)?.toInt() ?? 12,
           soilMoisture: moisture,
+          soilStatus: soilStatus,
           lightHoursToday: stage == GrowthStage.seedling ? 11.2 : 9.4,
           microclimate: Microclimate(
             airTemperature: temp,
             airHumidity: hum,
             luminosityLux: lux,
+            lightStatus: lightStatus,
           ),
           temperatureHistory: hist,
         ),
@@ -1097,8 +1133,14 @@ class GreenhouseRepository extends ChangeNotifier {
     }
 
     final primaryZid = zones.isNotEmpty ? zones.first.id : 'zone_1';
-    final primaryReading =
+    final primaryRaw =
         (liveMap[primaryZid] as Map<String, dynamic>?) ?? const {};
+    final primaryReading = primaryRaw['live'] is Map<String, dynamic>
+        ? primaryRaw['live'] as Map<String, dynamic>
+        : primaryRaw;
+    final primarySensors = primaryReading['sensors'] is Map<String, dynamic>
+        ? primaryReading['sensors'] as Map<String, dynamic>
+        : null;
     final primaryActs =
         (actsMap[primaryZid] as Map<String, dynamic>?) ?? const {};
 
@@ -1133,11 +1175,25 @@ class GreenhouseRepository extends ChangeNotifier {
     final tankPct =
         ((primaryReading['water_tank_level'] as num?)?.toDouble() ?? 80.0)
             .clamp(0.0, 100.0);
-    final coLevel = (primaryReading['co_level'] as num?)?.round() ?? 15;
-    final isRaining = primaryReading['rain'] == true;
-    final lastTs = (primaryReading['last_updated'] as num?)?.toInt();
+    final gasStatus = (primarySensors?['gas_status'] ??
+            primaryReading['gas_status'] ??
+            'Clean Air')
+        .toString();
+    final coLevel = (primaryReading['co_level'] as num?)?.round() ??
+        (gasStatus.toLowerCase().contains('clean') ? 16 : 180);
+    final rainStatus = (primarySensors?['rain_status'] ??
+            primaryReading['rain_status'] ??
+            (primaryReading['rain'] == true ? 'Rain' : 'No Rain'))
+        .toString();
+    final isRaining = primaryReading['rain'] == true ||
+        (!rainStatus.toLowerCase().contains('no') &&
+            rainStatus.toLowerCase().contains('rain'));
+    final lastTsRaw = (primaryReading['last_updated'] as num?)?.toInt();
+    final lastTsMs = lastTsRaw != null
+        ? (lastTsRaw > 1000000000000 ? lastTsRaw : lastTsRaw * 1000)
+        : null;
 
-    if (coLevel >= 50) {
+    if (coLevel >= 50 || !gasStatus.toLowerCase().contains('clean')) {
       if (!_coBannerDismissed) _emergencyBannerVisible = true;
     } else {
       _coBannerDismissed = false;
@@ -1203,7 +1259,12 @@ class GreenhouseRepository extends ChangeNotifier {
           ? (zonesRaw.first['location']?.toString() ?? 'Sousse, Sahel, Tunisie')
           : 'Sousse, Sahel, Tunisie',
       microclimate: primaryMicro,
-      safety: SafetySensors(isRaining: isRaining, coPpm: coLevel),
+      safety: SafetySensors(
+        isRaining: isRaining,
+        coPpm: coLevel,
+        rainStatus: rainStatus,
+        gasStatus: gasStatus,
+      ),
       tank: WaterTank(liters: (tankPct / 100.0) * 500.0, capacityLiters: 500),
       zones: zones,
       actuators: actuators,
@@ -1213,8 +1274,8 @@ class GreenhouseRepository extends ChangeNotifier {
       moistureHistory: _sharedMoistureHistory.isNotEmpty
           ? _sharedMoistureHistory
           : List<double>.filled(12, avgMoisture),
-      lastUpdate: lastTs != null
-          ? DateTime.fromMillisecondsSinceEpoch(lastTs * 1000)
+      lastUpdate: lastTsMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(lastTsMs)
           : DateTime.now(),
       nextIrrigationMinutes: 38,
       watering: activeWatering,

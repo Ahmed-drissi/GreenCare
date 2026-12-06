@@ -12,24 +12,14 @@ import {
 import type { TelemetryHistoryRecord } from "@/types/greencare";
 import { formatShortTime } from "@/lib/utils";
 
-export type SensorKey =
-  | "soil_moisture"
-  | "temperature"
-  | "air_humidity"
-  | "water_tank_level"
-  | "luminosity"
-  | "co_level";
+export type SensorKey = "temperature" | "air_humidity";
 
 export const SENSOR_SERIES: Record<
   SensorKey,
   { label: string; unit: string; color: string; axis: "left" | "right" }
 > = {
-  soil_moisture: { label: "Soil Moisture", unit: "%", color: "#146C4E", axis: "left" },
   temperature: { label: "Temperature", unit: "°C", color: "#B3261E", axis: "left" },
   air_humidity: { label: "Air Humidity", unit: "%", color: "#2E6A85", axis: "left" },
-  water_tank_level: { label: "Water Tank", unit: "%", color: "#4E8EA8", axis: "left" },
-  luminosity: { label: "Luminosity", unit: "Lux", color: "#A9661B", axis: "right" },
-  co_level: { label: "CO Level", unit: "ppm", color: "#6A756E", axis: "right" },
 };
 
 interface TelemetryChartProps {

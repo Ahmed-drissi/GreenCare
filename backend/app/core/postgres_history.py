@@ -56,3 +56,115 @@ class PostgresHistory:
                 (*[value for _, value in filters], limit),
             ).fetchall()
         return [payload for (payload,) in reversed(rows)]
+
+    def get_active_anomalies(self) -> dict[str, dict[str, Any]]:
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
+            rows = connection.execute(
+                "SELECT id, payload FROM active_anomalies ORDER BY recorded_at DESC, id ASC"
+            ).fetchall()
+        return {row_id: payload for row_id, payload in rows}
+
+    def upsert_active_anomaly(self, alert_id: str, payload: dict[str, Any]) -> None:
+        zone_id = str(payload.get("zone_id") or "")
+        recorded_at = int(payload.get("timestamp") or 0)
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
+            connection.execute(
+                """
+                INSERT INTO active_anomalies (id, zone_id, recorded_at, payload)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (id) DO UPDATE SET
+                    zone_id = EXCLUDED.zone_id,
+                    recorded_at = EXCLUDED.recorded_at,
+                    payload = EXCLUDED.payload
+                """,
+                (alert_id, zone_id, recorded_at, Jsonb(payload)),
+            )
+
+    def get_active_anomaly(self, alert_id: str) -> dict[str, Any] | None:
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
+            row = connection.execute(
+                "SELECT payload FROM active_anomalies WHERE id = %s",
+                (alert_id,),
+            ).fetchone()
+        return row[0] if row else None
+
+    def list_anomaly_logs(self, zone_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
+            if zone_id:
+                rows = connection.execute(
+                    """
+                    SELECT payload FROM anomaly_logs
+                    WHERE zone_id = %s
+                    ORDER BY recorded_at DESC, id DESC
+                    LIMIT %s
+                    """,
+                    (zone_id, limit),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT payload FROM anomaly_logs
+                    ORDER BY recorded_at DESC, id DESC
+                    LIMIT %s
+                    """,
+                    (limit,),
+                ).fetchall()
+        return [payload for (payload,) in rows]
+
+    def append_anomaly_log(self, doc: dict[str, Any]) -> None:
+        log_id = str(doc["id"])
+        zone_id = str(doc.get("zone_id") or "")
+        recorded_at = int(doc.get("timestamp") or 0)
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
+            connection.execute(
+                """
+                INSERT INTO anomaly_logs (id, zone_id, recorded_at, payload)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (id) DO UPDATE SET
+                    zone_id = EXCLUDED.zone_id,
+                    recorded_at = EXCLUDED.recorded_at,
+                    payload = EXCLUDED.payload
+                """,
+                (log_id, zone_id, recorded_at, Jsonb(doc)),
+            )
+
+    def get_conversation_raw(self, conv_id: str) -> dict[str, Any] | None:
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
+            row = connection.execute(
+                "SELECT payload FROM chat_conversations WHERE id = %s",
+                (conv_id,),
+            ).fetchone()
+        return row[0] if row else None
+
+    def get_conversation(self, conv_id: str, user_id: str) -> dict[str, Any] | None:
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
+            row = connection.execute(
+                "SELECT payload FROM chat_conversations WHERE id = %s AND user_id = %s",
+                (conv_id, user_id),
+            ).fetchone()
+        return row[0] if row else None
+
+    def upsert_conversation(self, conv_id: str, user_id: str, updated_at: int, payload: dict[str, Any]) -> None:
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
+            connection.execute(
+                """
+                INSERT INTO chat_conversations (id, user_id, updated_at, payload)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (id) DO UPDATE SET
+                    updated_at = EXCLUDED.updated_at,
+                    payload = EXCLUDED.payload
+                """,
+                (conv_id, user_id, updated_at, Jsonb(payload)),
+            )
+
+    def list_conversations(self, user_id: str) -> list[dict[str, Any]]:
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
+            rows = connection.execute(
+                """
+                SELECT payload FROM chat_conversations
+                WHERE user_id = %s
+                ORDER BY updated_at DESC, id DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        return [payload for (payload,) in rows]

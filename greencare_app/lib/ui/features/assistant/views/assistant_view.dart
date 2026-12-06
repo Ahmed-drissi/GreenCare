@@ -656,13 +656,14 @@ class _LiveSensorContextBar extends StatelessWidget {
         ),
         _ContextChip(
           icon: PhosphorIconsRegular.dropHalf,
-          value: '${l10n.averageSoilMoisture} ${gh.averageMoisture.round()}%',
+          value: '${gh.microclimate.airHumidity.round()}%',
           color: c.water,
         ),
         _ContextChip(
-          icon: PhosphorIconsRegular.waves,
-          value: '${l10n.waterTank} ${gh.tank.percent}%',
-          color: gh.tank.isLow ? c.warning : c.inkMuted,
+          icon: PhosphorIconsRegular.plant,
+          value:
+              '${gh.dryZonesCount} ${l10n.moistureDry} · ${gh.wetZonesCount} ${l10n.soilStatusLabel(SoilStatus.wet)}',
+          color: gh.dryZonesCount > 0 ? c.warning : c.accent,
         ),
       ],
     );

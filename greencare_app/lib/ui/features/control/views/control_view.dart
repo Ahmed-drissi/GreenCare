@@ -194,8 +194,9 @@ class _WateringControlPanel extends StatelessWidget {
               children: [
                 Expanded(child: SectionLabel(l10n.selectZone)),
                 StatusPill(
-                  label: '${l10n.waterTank}: ${gh.tank.percent}%',
-                  tone: gh.tank.isLow ? Tone.warning : Tone.water,
+                  label:
+                      '${gh.dryZonesCount} ${l10n.moistureDry} · ${gh.wetZonesCount} ${l10n.soilStatusLabel(SoilStatus.wet)}',
+                  tone: gh.dryZonesCount > 0 ? Tone.warning : Tone.water,
                   icon: PhosphorIconsRegular.dropHalf,
                   dense: true,
                 ),
@@ -212,7 +213,7 @@ class _WateringControlPanel extends StatelessWidget {
                     dotColor: _bandColor(z.band, c),
                     onTap: isWatering ? null : () => onSelectZone(z.id),
                     label:
-                        '${l10n.zoneLabel(z.code)} · ${l10n.species(z.species)} (${z.soilMoisture.round()}%)',
+                        '${l10n.zoneLabel(z.code)} · ${l10n.species(z.species)} (${l10n.soilStatusLabel(z.soilStatus)})',
                   ),
               ],
             ),

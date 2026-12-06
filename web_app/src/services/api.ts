@@ -170,6 +170,22 @@ export async function fetchMlMetricsApi() {
   return data;
 }
 
+export async function syncZoneToBackendApi(
+  zoneId: string,
+  payload: { name: string; description?: string }
+) {
+  const { data } = await apiClient.put(`/admin/zones/${encodeURIComponent(zoneId)}`, {
+    name: payload.name,
+    description: payload.description ?? "",
+  });
+  return data;
+}
+
+export async function deleteZoneFromBackendApi(zoneId: string) {
+  const { data } = await apiClient.delete(`/admin/zones/${encodeURIComponent(zoneId)}`);
+  return data;
+}
+
 export async function fetchUsersApi() {
   const { data } = await apiClient.get<{ count: number; items: GreenCareUser[] }>("/admin/users");
   return data.items;

@@ -8,7 +8,7 @@ import random
 import time
 from typing import Any
 
-from app.core.firebase import DataStore, get_datastore
+from app.core.firebase import DataStore, format_esp_telemetry_payload, get_datastore
 
 logger = logging.getLogger(__name__)
 _rng = random.Random()
@@ -110,6 +110,8 @@ def evaluate_esp32_automation(
         _upsert_sensor_alert(ds, "alert_tank_low", zone_ids[0], f"TANK_LOW:{int(round(tank_level))}", now)
 
     for zid in zone_ids:
+        if ds.mode == "firebase" and zid == "zone_1":
+            continue
         reading = live_all.get(zid, {})
         zone_meta = zones.get(zid, {})
         zone_acts = actuators_all.get(zid, {})
@@ -268,6 +270,8 @@ def simulate_telemetry_step(store: DataStore | None = None, now_ts: int | None =
     zone_ids = list(zones.keys()) or list(live_all.keys()) or ["zone_1"]
 
     for idx, zone_id in enumerate(zone_ids):
+        if ds.mode == "firebase" and zone_id == "zone_1":
+            continue
         prev = live_all.get(zone_id, {})
         zone_acts = actuators_all.get(zone_id, {})
 
@@ -334,25 +338,41 @@ def simulate_telemetry_step(store: DataStore | None = None, now_ts: int | None =
             co_drift = (16.0 - prev_co) * 0.25 + _rng.uniform(-1.5, 1.5)
             co_level = _clamp(prev_co + co_drift, 10.0, 600.0)
 
-        payload = {
-            "soil_moisture": round(soil_moisture, 2),
-            "temperature": round(temp, 2),
-            "air_humidity": round(air_humidity, 2),
-            "luminosity": round(luminosity, 1),
-            "water_tank_level": round(shared_tank, 2),
-            "co_level": round(co_level, 1),
-            "rain": shared_rain,
-            "last_updated": now,
-        }
+        zone_name = zones.get(zone_id, {}).get("name", zone_id)
+        if ds.mode == "firebase":
+            payload = format_esp_telemetry_payload(
+                zone_id,
+                zone_name,
+                temperature=temp,
+                air_humidity=air_humidity,
+                soil_moisture=soil_moisture,
+                luminosity=luminosity,
+                co_level=co_level,
+                rain=shared_rain,
+                zone_acts=zone_acts,
+                now_sec=now,
+            )
+        else:
+            payload = {
+                "soil_moisture": round(soil_moisture, 2),
+                "temperature": round(temp, 2),
+                "air_humidity": round(air_humidity, 2),
+                "luminosity": round(luminosity, 1),
+                "water_tank_level": round(shared_tank, 2),
+                "co_level": round(co_level, 1),
+                "rain": shared_rain,
+                "last_updated": now,
+            }
         ds.set_live_telemetry(zone_id, payload)
         updated[zone_id] = payload
 
     # Replenish rainwater tank during rain if not pumping
     if shared_rain and not any_pump_active and shared_tank < 100.0:
         shared_tank = _clamp(shared_tank + 0.5, 5.0, 100.0)
-        for zone_id, payload in updated.items():
-            payload["water_tank_level"] = round(shared_tank, 2)
-            ds.set_live_telemetry(zone_id, payload)
+        if ds.mode != "firebase":
+            for zone_id, payload in updated.items():
+                payload["water_tank_level"] = round(shared_tank, 2)
+                ds.set_live_telemetry(zone_id, payload)
 
     # Evaluate ESP32 autonomous actuator rules on updated telemetry
     evaluate_esp32_automation(store=ds, now_ts=now)

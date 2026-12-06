@@ -2,12 +2,6 @@
   "rules": {
     ".read": false,
     ".write": false,
-    "live_telemetry": {
-      ".read": "auth != null"
-    },
-    "actuators": {
-      ".read": "auth != null"
-    },
     "greencare": {
       ".read": "auth != null",
       ".write": "auth != null"

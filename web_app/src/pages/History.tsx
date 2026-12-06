@@ -39,7 +39,6 @@ export const History: React.FC = () => {
   );
   const [endDate, setEndDate] = useState(() => toLocalDateTimeInput(Math.floor(Date.now() / 1000)));
   const [activeSensors, setActiveSensors] = useState<SensorKey[]>([
-    "soil_moisture",
     "temperature",
     "air_humidity",
   ]);
@@ -370,49 +369,67 @@ export const History: React.FC = () => {
             <TableHeader>
               <TableRow>
                 <TableHead>Timestamp</TableHead>
-                <TableHead>Moisture</TableHead>
+                <TableHead>Soil Status</TableHead>
                 <TableHead>Temp</TableHead>
                 <TableHead>Humidity</TableHead>
-                <TableHead>Luminosity</TableHead>
-                <TableHead>Tank</TableHead>
-                <TableHead>CO</TableHead>
+                <TableHead>Light</TableHead>
+                <TableHead>Gas</TableHead>
                 <TableHead>Rain</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {pagedRecords.map((row, idx) => (
-                <TableRow key={row.id || `${row.timestamp}_${idx}`}>
-                  <TableCell className="font-mono text-xs text-inkMuted tabular-nums">
-                    {formatUnixTime(row.timestamp)}
-                  </TableCell>
-                  <TableCell className="font-mono tabular-nums">
-                    {Number(row.soil_moisture).toFixed(1)}%
-                  </TableCell>
-                  <TableCell className="font-mono tabular-nums">
-                    {Number(row.temperature).toFixed(1)}°C
-                  </TableCell>
-                  <TableCell className="font-mono tabular-nums">
-                    {Number(row.air_humidity).toFixed(1)}%
-                  </TableCell>
-                  <TableCell className="font-mono tabular-nums">
-                    {Number(row.luminosity).toFixed(0)} Lux
-                  </TableCell>
-                  <TableCell className="font-mono tabular-nums">
-                    {Number(row.water_tank_level).toFixed(1)}%
-                  </TableCell>
-                  <TableCell className="font-mono tabular-nums">
-                    {Number(row.co_level).toFixed(1)} ppm
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={row.rain ? "water" : "secondary"}>
-                      {row.rain ? "Rain" : "Dry"}
-                    </Badge>
-                  </TableCell>
-                </TableRow>
-              ))}
+              {pagedRecords.map((row, idx) => {
+                const soilStatus =
+                  row.soil_status || (Number(row.soil_moisture) < 45 ? "Dry" : "Wet");
+                const isDry = soilStatus.toLowerCase().includes("dry");
+                const gasStatus =
+                  row.gas_status || (Number(row.co_level) >= 50 ? "Gas Detected" : "Clean Air");
+                const lightStatus =
+                  row.light_status ||
+                  (Number(row.luminosity) >= 4000
+                    ? "Bright"
+                    : Number(row.luminosity) >= 1000
+                      ? "Dim"
+                      : "Dark");
+                const rainStatus = row.rain_status || (row.rain ? "Rain" : "No Rain");
+
+                return (
+                  <TableRow key={row.id || `${row.timestamp}_${idx}`}>
+                    <TableCell className="font-mono text-xs text-inkMuted tabular-nums">
+                      {formatUnixTime(row.timestamp)}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={isDry ? "warning" : "water"}>
+                        {isDry ? "Dry" : "Wet"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="font-mono tabular-nums">
+                      {Number(row.temperature).toFixed(1)}°C
+                    </TableCell>
+                    <TableCell className="font-mono tabular-nums">
+                      {Number(row.air_humidity).toFixed(1)}%
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="secondary">{lightStatus}</Badge>
+                    </TableCell>
+                    <TableCell>
+                      <Badge
+                        variant={
+                          gasStatus.toLowerCase().includes("clean") ? "default" : "critical"
+                        }
+                      >
+                        {gasStatus}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={row.rain ? "water" : "secondary"}>{rainStatus}</Badge>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
               {pagedRecords.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={8} className="py-8 text-center text-inkMuted">
+                  <TableCell colSpan={7} className="py-8 text-center text-inkMuted">
                     No records in selected range.
                   </TableCell>
                 </TableRow>

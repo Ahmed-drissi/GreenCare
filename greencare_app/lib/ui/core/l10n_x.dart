@@ -20,8 +20,13 @@ extension DomainL10n on AppLocalizations {
 
   String moisture(MoistureBand b) => switch (b) {
         MoistureBand.dry => moistureDry,
-        MoistureBand.optimal => moistureOk,
-        MoistureBand.saturated => moistureWet,
+        MoistureBand.optimal => localeName == 'fr' ? 'Humide' : 'Wet',
+        MoistureBand.saturated => localeName == 'fr' ? 'Humide' : 'Wet',
+      };
+
+  String soilStatusLabel(SoilStatus s) => switch (s) {
+        SoilStatus.dry => moistureDry,
+        SoilStatus.wet => localeName == 'fr' ? 'Humide' : 'Wet',
       };
 
   String actuator(ActuatorType t) => switch (t) {

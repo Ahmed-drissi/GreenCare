@@ -32,6 +32,11 @@ class UpdateUserRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
 
 
+class UpsertZoneRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+
+
 @router.post("/demo-login")
 def demo_login(
     body: DemoLoginRequest,
@@ -117,3 +122,26 @@ def delete_user(
     if not deleted:
         raise HTTPException(status_code=404, detail=f"User '{uid}' not found")
     return {"deleted": True, "uid": uid}
+
+
+@router.put("/zones/{zone_id}")
+def upsert_zone(
+    zone_id: str,
+    body: UpsertZoneRequest,
+    _: AuthenticatedUser = Depends(require_admin),
+    store: DataStore = Depends(get_datastore),
+) -> dict[str, Any]:
+    """Create or update a greenhouse zone in Firestore and initialize RTDB state (Admin only)."""
+    zone = store.upsert_zone(zone_id=zone_id, name=body.name.strip(), description=body.description.strip())
+    return {"zone": zone}
+
+
+@router.delete("/zones/{zone_id}")
+def delete_zone(
+    zone_id: str,
+    _: AuthenticatedUser = Depends(require_admin),
+    store: DataStore = Depends(get_datastore),
+) -> dict[str, Any]:
+    """Delete a greenhouse zone from Firestore and RTDB live state (Admin only)."""
+    store.delete_zone(zone_id)
+    return {"deleted": True, "zone_id": zone_id}

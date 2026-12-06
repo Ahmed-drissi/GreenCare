@@ -24,6 +24,8 @@ enum HardwareLed { green, orange, red }
 
 enum MoistureBand { dry, optimal, saturated }
 
+enum SoilStatus { dry, wet }
+
 class Zone {
   const Zone({
     required this.id,
@@ -33,13 +35,14 @@ class Zone {
     required this.potCount,
     required this.soilMoisture,
     required this.lightHoursToday,
+    SoilStatus? soilStatus,
     this.microclimate = const Microclimate(
       airTemperature: 24.0,
       airHumidity: 62.0,
       luminosityLux: 4500,
     ),
     this.temperatureHistory = const [],
-  });
+  }) : soilStatus = soilStatus ?? (soilMoisture < 45 ? SoilStatus.dry : SoilStatus.wet);
 
   final String id;
   final String code;
@@ -47,34 +50,41 @@ class Zone {
   final GrowthStage stage;
   final int potCount;
 
-  /// Volumetric soil moisture, 0-100 %.
+  /// Internal fallback soil moisture; discrete sensor reports [soilStatus] (dry/wet).
   final double soilMoisture;
+  final SoilStatus soilStatus;
   final double lightHoursToday;
 
   /// Zone-specific microclimate readings (temperature, air humidity, luminosity).
   final Microclimate microclimate;
   final List<double> temperatureHistory;
 
-  MoistureBand get band {
-    if (soilMoisture < 35) return MoistureBand.dry;
-    if (soilMoisture > 75) return MoistureBand.saturated;
-    return MoistureBand.optimal;
-  }
+  bool get isDry => soilStatus == SoilStatus.dry;
+
+  MoistureBand get band =>
+      isDry ? MoistureBand.dry : MoistureBand.optimal;
 
   Zone copyWith({
     GrowthStage? stage,
     double? soilMoisture,
+    SoilStatus? soilStatus,
     double? lightHoursToday,
     Microclimate? microclimate,
     List<double>? temperatureHistory,
   }) {
+    final nextMoisture = soilMoisture ?? this.soilMoisture;
+    final nextStatus = soilStatus ??
+        (soilMoisture != null
+            ? (soilMoisture < 45 ? SoilStatus.dry : SoilStatus.wet)
+            : this.soilStatus);
     return Zone(
       id: id,
       code: code,
       species: species,
       stage: stage ?? this.stage,
       potCount: potCount,
-      soilMoisture: soilMoisture ?? this.soilMoisture,
+      soilMoisture: nextMoisture,
+      soilStatus: nextStatus,
       lightHoursToday: lightHoursToday ?? this.lightHoursToday,
       microclimate: microclimate ?? this.microclimate,
       temperatureHistory: temperatureHistory ?? this.temperatureHistory,
@@ -109,23 +119,30 @@ class Microclimate {
     required this.airTemperature,
     required this.airHumidity,
     required this.luminosityLux,
+    this.lightStatus = 'Bright',
   });
 
   final double airTemperature;
   final double airHumidity;
   final double luminosityLux;
+  final String lightStatus;
 }
 
 class SafetySensors {
   const SafetySensors({
     required this.isRaining,
     required this.coPpm,
+    this.rainStatus = 'No Rain',
+    this.gasStatus = 'Clean Air',
   });
 
   final bool isRaining;
   final int coPpm;
+  final String rainStatus;
+  final String gasStatus;
 
-  bool get coDanger => coPpm >= 50;
+  bool get coDanger =>
+      coPpm >= 50 || !gasStatus.toLowerCase().contains('clean');
 }
 
 class WaterTank {
@@ -205,6 +222,9 @@ class Greenhouse {
       ? 0
       : zones.map((z) => z.soilMoisture).reduce((a, b) => a + b) /
           zones.length;
+
+  int get dryZonesCount => zones.where((z) => z.isDry).length;
+  int get wetZonesCount => zones.where((z) => !z.isDry).length;
 
   /// Zones needing rain hydration under hysteresis ([rainTargetMoisture] while
   /// actively rain-watering, otherwise [rainStartMoisture]).

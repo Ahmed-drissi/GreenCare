@@ -1,5 +1,5 @@
 import React from "react";
-import { Droplets, Thermometer, Waves, Wind } from "lucide-react";
+import { Droplets, Sun, Thermometer, Wind } from "lucide-react";
 import type { LiveTelemetryReading } from "@/types/greencare";
 import { cn } from "@/lib/utils";
 
@@ -28,7 +28,7 @@ const ArcGauge: React.FC<ArcGaugeProps> = ({
 }) => {
   const pct = Math.max(0, Math.min(1, (value - min) / (max - min)));
   const radius = 44;
-  const circumference = Math.PI * radius; // Semi-circle arc length
+  const circumference = Math.PI * radius;
   const dashOffset = circumference * (1 - pct);
 
   return (
@@ -77,14 +77,55 @@ const ArcGauge: React.FC<ArcGaugeProps> = ({
   );
 };
 
+interface StatusSensorCardProps {
+  label: string;
+  statusValue: string;
+  subtext: string;
+  toneClass: string;
+  pillBgClass: string;
+  icon: React.ReactNode;
+}
+
+const StatusSensorCard: React.FC<StatusSensorCardProps> = ({
+  label,
+  statusValue,
+  subtext,
+  toneClass,
+  pillBgClass,
+  icon,
+}) => (
+  <div className="flex flex-col justify-between rounded-xl border border-hairline bg-surface p-4">
+    <div className="flex items-center justify-between">
+      <span className="text-xs font-medium uppercase tracking-wider text-inkMuted">{label}</span>
+      <span className="text-inkMuted">{icon}</span>
+    </div>
+
+    <div className="my-4 flex flex-col items-center justify-center text-center">
+      <span
+        className={cn(
+          "inline-flex items-center rounded-full px-4 py-1.5 font-mono text-xl font-bold tracking-tight",
+          pillBgClass,
+          toneClass
+        )}
+      >
+        {statusValue}
+      </span>
+    </div>
+
+    <div className="flex items-center justify-between border-t border-hairline pt-2.5 text-xs">
+      <span className="text-inkFaint">Discrete Sensor</span>
+      <span className={cn("font-medium", toneClass)}>{subtext}</span>
+    </div>
+  </div>
+);
+
 export const LiveGauges: React.FC<{ reading: LiveTelemetryReading }> = ({ reading }) => {
-  const moisture = reading.soil_moisture ?? 0;
-  const moistureBand =
-    moisture < 35
-      ? { text: "Dry — Water", tone: "text-warning", color: "rgb(var(--gc-warning))" }
-      : moisture > 75
-        ? { text: "Saturated", tone: "text-water", color: "rgb(var(--gc-water))" }
-        : { text: "Optimal", tone: "text-accent", color: "rgb(var(--gc-accent))" };
+  const soilRaw = (reading.soil_status || (reading.soil_moisture < 45 ? "Dry" : "Wet")).trim();
+  const isDry = soilRaw.toLowerCase().includes("dry");
+  const soilLabel = isDry ? "Dry" : "Wet";
+  const soilBand = isDry
+    ? { subtext: "Needs Water", tone: "text-warning", pillBg: "bg-warningSoft" }
+    : { subtext: "Hydrated", tone: "text-water", pillBg: "bg-waterSoft" };
 
   const temp = reading.temperature ?? 0;
   const tempBand =
@@ -102,25 +143,22 @@ export const LiveGauges: React.FC<{ reading: LiveTelemetryReading }> = ({ readin
         ? { text: "Dry Air", tone: "text-warning", color: "rgb(var(--gc-warning))" }
         : { text: "Ideal", tone: "text-accent", color: "rgb(var(--gc-accent))" };
 
-  const tank = reading.water_tank_level ?? 0;
-  const tankBand =
-    tank < 20
-      ? { text: "Low Level", tone: "text-critical", color: "rgb(var(--gc-critical))" }
-      : tank < 40
-        ? { text: "Refill Soon", tone: "text-warning", color: "rgb(var(--gc-warning))" }
-        : { text: "Healthy", tone: "text-water", color: "rgb(var(--gc-water))" };
+  const lightStatus = reading.light_status || (reading.luminosity >= 4000 ? "Bright" : reading.luminosity >= 1000 ? "Dim" : "Dark");
+  const lightLower = lightStatus.toLowerCase();
+  const lightBand = lightLower.includes("bright")
+    ? { subtext: "Full Light", tone: "text-accent", pillBg: "bg-accentSoft" }
+    : lightLower.includes("dim")
+      ? { subtext: "Moderate", tone: "text-warning", pillBg: "bg-warningSoft" }
+      : { subtext: "Low Light", tone: "text-inkMuted", pillBg: "bg-surfaceMuted" };
 
   return (
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      <ArcGauge
-        label="Soil Moisture"
-        value={moisture}
-        unit="%"
-        min={0}
-        max={100}
-        statusText={moistureBand.text}
-        toneClass={moistureBand.tone}
-        strokeColor={moistureBand.color}
+      <StatusSensorCard
+        label="Soil Status"
+        statusValue={soilLabel}
+        subtext={soilBand.subtext}
+        toneClass={soilBand.tone}
+        pillBgClass={soilBand.pillBg}
         icon={<Droplets className="h-4 w-4" />}
       />
       <ArcGauge
@@ -145,16 +183,13 @@ export const LiveGauges: React.FC<{ reading: LiveTelemetryReading }> = ({ readin
         strokeColor={humBand.color}
         icon={<Wind className="h-4 w-4" />}
       />
-      <ArcGauge
-        label="Water Tank"
-        value={tank}
-        unit="%"
-        min={0}
-        max={100}
-        statusText={tankBand.text}
-        toneClass={tankBand.tone}
-        strokeColor={tankBand.color}
-        icon={<Waves className="h-4 w-4" />}
+      <StatusSensorCard
+        label="Light Status"
+        statusValue={lightStatus}
+        subtext={lightBand.subtext}
+        toneClass={lightBand.tone}
+        pillBgClass={lightBand.pillBg}
+        icon={<Sun className="h-4 w-4" />}
       />
     </div>
   );

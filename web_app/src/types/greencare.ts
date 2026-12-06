@@ -9,6 +9,10 @@ export interface ZoneMeta {
 }
 
 export interface LiveTelemetryReading {
+  soil_status?: string;
+  rain_status?: string;
+  gas_status?: string;
+  light_status?: string;
   soil_moisture: number;
   temperature: number;
   air_humidity: number;
@@ -58,6 +62,10 @@ export interface TelemetryHistoryRecord {
   id?: string;
   zone_id: string;
   timestamp: number;
+  soil_status?: string;
+  rain_status?: string;
+  gas_status?: string;
+  light_status?: string;
   soil_moisture: number;
   temperature: number;
   air_humidity: number;
@@ -130,7 +138,7 @@ export interface RfidLastScan {
   name: string;
   status: RfidCardStatus;
   granted: boolean;
-  zone_id: string;
+  zone_id?: string;
   timestamp: number;
 }
 
@@ -143,6 +151,26 @@ export interface RfidCard {
   last_seen: number;
 }
 
+export interface ZoneLiveData {
+  zone_id: string;
+  zone_name: string;
+  sensors?: {
+    temperature_c?: number;
+    humidity_percent?: number;
+    soil_status?: string;
+    rain_status?: string;
+    gas_status?: string;
+    light_status?: string;
+  };
+  actuators?: {
+    pump?: string;
+    fan?: string;
+    light?: string;
+    rain_shelter?: string;
+  };
+  last_updated?: number;
+}
+
 export interface AccessZone {
   id: string;
   name: string;
@@ -150,4 +178,5 @@ export interface AccessZone {
   is_active: boolean;
   created_at: number;
   updated_at: number;
+  live?: ZoneLiveData;
 }

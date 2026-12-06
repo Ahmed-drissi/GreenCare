@@ -387,6 +387,138 @@ def _build_seed_state(settings: Settings) -> dict[str, Any]:
     }
 
 
+def _normalize_live_reading(raw: Any) -> dict[str, Any]:
+    """Normalize either flat telemetry or ESP32 nested telemetry into flat fields."""
+    if not isinstance(raw, dict):
+        return {}
+    if "live" in raw and isinstance(raw["live"], dict):
+        raw = raw["live"]
+    sensors = raw.get("sensors")
+    if not isinstance(sensors, dict):
+        out = dict(raw)
+        lu = out.get("last_updated", 0)
+        if isinstance(lu, (int, float)) and lu > 10**12:
+            out["last_updated"] = int(lu // 1000)
+        return out
+
+    soil_status_raw = str(sensors.get("soil_status", "")).strip()
+    if soil_status_raw:
+        soil_status = "Dry" if "dry" in soil_status_raw.lower() else "Wet"
+        soil_m = float(sensors.get("soil_moisture_percent", 20.0 if soil_status == "Dry" else 75.0))
+    else:
+        soil_m = float(sensors.get("soil_moisture_percent", 50.0))
+        soil_status = "Dry" if soil_m < 45.0 else "Wet"
+
+    temp = float(sensors.get("temperature_c", 0.0))
+    hum = float(sensors.get("humidity_percent", 0.0))
+    rain_status = str(sensors.get("rain_status", "No Rain"))
+    rain_str = rain_status.lower()
+    rain = "no" not in rain_str and "rain" in rain_str
+    gas_status = str(sensors.get("gas_status", "Clean Air"))
+    gas_str = gas_status.lower()
+    co_level = 16.0 if "clean" in gas_str else 180.0
+    light_status = str(sensors.get("light_status", "Bright"))
+    light_str = light_status.lower()
+    if "bright" in light_str:
+        lux = 6500.0
+    elif "dim" in light_str or "mod" in light_str:
+        lux = 2200.0
+    else:
+        lux = 300.0
+
+    lu = raw.get("last_updated", 0)
+    last_updated_sec = int(lu // 1000) if isinstance(lu, (int, float)) and lu > 10**12 else int(lu or 0)
+
+    return {
+        **raw,
+        "soil_status": soil_status,
+        "rain_status": rain_status,
+        "gas_status": gas_status,
+        "light_status": light_status,
+        "soil_moisture": soil_m,
+        "temperature": temp,
+        "air_humidity": hum,
+        "luminosity": float(raw.get("luminosity", lux)),
+        "water_tank_level": float(raw.get("water_tank_level", 80.0)),
+        "co_level": float(raw.get("co_level", co_level)),
+        "rain": rain,
+        "last_updated": last_updated_sec,
+    }
+
+
+def _esp_actuators_from_zone_acts(zone_acts: dict[str, Any] | None) -> dict[str, str]:
+    acts = zone_acts or {}
+    pump_on = bool(acts.get("pump", {}).get("state", False))
+    fan_on = bool(acts.get("ventilation", {}).get("state", False))
+    light_on = bool(acts.get("led_lights", {}).get("state", False))
+    roof_open = bool(acts.get("roof_hatch", {}).get("state", False))
+    return {
+        "pump": "ON" if pump_on else "OFF",
+        "fan": "ON" if fan_on else "OFF",
+        "light": "ON" if light_on else "OFF",
+        "rain_shelter": "Open" if roof_open else "Closed",
+    }
+
+
+def _zone_acts_from_esp(
+    esp_acts: dict[str, Any] | None,
+    meta: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    acts = esp_acts or {}
+    m = meta or {}
+    pump_state = str(acts.get("pump", "OFF")).upper() == "ON"
+    fan_state = str(acts.get("fan", "OFF")).upper() == "ON"
+    light_state = str(acts.get("light", "OFF")).upper() == "ON"
+    shelter_open = str(acts.get("rain_shelter", "Closed")).lower() == "open"
+    return {
+        "pump": {"auto_cutoff_sec": 30, "started_at": None, **m.get("pump", {}), "state": pump_state},
+        "roof_hatch": {**m.get("roof_hatch", {}), "state": shelter_open},
+        "ventilation": {**m.get("ventilation", {}), "state": fan_state},
+        "led_lights": {"mode": "AUTO_16H", **m.get("led_lights", {}), "state": light_state},
+    }
+
+
+def format_esp_telemetry_payload(
+    zone_id: str,
+    zone_name: str,
+    *,
+    temperature: float,
+    air_humidity: float,
+    soil_moisture: float,
+    luminosity: float,
+    co_level: float,
+    rain: bool,
+    zone_acts: dict[str, Any] | None = None,
+    now_sec: int | None = None,
+) -> dict[str, Any]:
+    """Build the ESP32-compatible RTDB /greencare/zones/{zone_id}/live payload."""
+    ts_ms = int((now_sec if now_sec is not None else time.time()) * 1000)
+
+    soil_status = "Dry" if soil_moisture < 45.0 else "Wet"
+
+    if luminosity >= 4000.0:
+        light_status = "Bright"
+    elif luminosity >= 1000.0:
+        light_status = "Dim"
+    else:
+        light_status = "Dark"
+
+    return {
+        "zone_id": zone_id,
+        "zone_name": zone_name,
+        "sensors": {
+            "temperature_c": round(temperature, 1),
+            "humidity_percent": round(air_humidity, 1),
+            "soil_status": soil_status,
+            "rain_status": "Rain" if rain else "No Rain",
+            "gas_status": "Gas Detected" if co_level >= 100.0 else "Clean Air",
+            "light_status": light_status,
+        },
+        "actuators": _esp_actuators_from_zone_acts(zone_acts),
+        "last_updated": ts_ms,
+    }
+
+
 class DataStore:
     """Unified persistence layer supporting Firebase Admin SDK and local simulator store."""
 
@@ -397,6 +529,7 @@ class DataStore:
         self._firebase_ready = False
         self._fs_client: Any = None
         self._state: dict[str, Any] = {}
+        self._actuator_meta: dict[str, dict[str, dict[str, Any]]] = {}
         conninfo = self.settings.history_conninfo
         self._history = PostgresHistory(conninfo) if conninfo else None
         if self._history:
@@ -444,15 +577,26 @@ class DataStore:
             self._load_or_seed_local()
 
     def _ensure_firebase_seeded(self) -> None:
-        """Populate baseline zones/actuators in RTDB and Firestore if empty."""
+        """Populate baseline /greencare/zones/{zone_id}/live in RTDB if empty (Firestore holds users only)."""
         seed = _build_seed_state(self.settings)
-        rtdb_root = fb_rtdb.reference("/")
-        if rtdb_root.child("live_telemetry").get() is None:
-            rtdb_root.set(seed["rtdb"])
-        zones_col = self._fs_client.collection("zones")
-        if not list(zones_col.limit(1).stream()):
+        greencare_ref = fb_rtdb.reference("greencare")
+        zones_ref = greencare_ref.child("zones")
+        if zones_ref.get() is None:
             for zid, zdoc in seed["firestore"]["zones"].items():
-                zones_col.document(zid).set(zdoc)
+                tel = seed["rtdb"]["live_telemetry"].get(zid, {})
+                acts = seed["rtdb"]["actuators"].get(zid, {})
+                live_payload = format_esp_telemetry_payload(
+                    zid,
+                    "Zone 1" if zid == "zone_1" else zdoc.get("name", zid),
+                    temperature=float(tel.get("temperature", 24.5)),
+                    air_humidity=float(tel.get("air_humidity", 58.0)),
+                    soil_moisture=float(tel.get("soil_moisture", 48.0)),
+                    luminosity=float(tel.get("luminosity", 5000.0)),
+                    co_level=float(tel.get("co_level", 16.0)),
+                    rain=bool(tel.get("rain", False)),
+                    zone_acts=acts,
+                )
+                zones_ref.child(zid).set({"live": live_payload})
 
     def _load_or_seed_local(self) -> None:
         with self._lock:
@@ -483,18 +627,46 @@ class DataStore:
 
     def get_live_telemetry(self, zone_id: str | None = None) -> dict[str, Any]:
         if self._firebase_ready:
-            path = f"live_telemetry/{zone_id}" if zone_id else "live_telemetry"
-            return fb_rtdb.reference(path).get() or {}
+            if zone_id:
+                raw = fb_rtdb.reference(f"greencare/zones/{zone_id}/live").get() or {}
+                return _normalize_live_reading(raw)
+            raw_zones = fb_rtdb.reference("greencare/zones").get() or {}
+            if not isinstance(raw_zones, dict):
+                return {}
+            return {
+                zid: _normalize_live_reading(zdoc.get("live") or zdoc)
+                for zid, zdoc in raw_zones.items()
+                if isinstance(zdoc, dict)
+            }
         with self._lock:
             data = self._state["rtdb"]["live_telemetry"]
             if zone_id:
-                return copy.deepcopy(data.get(zone_id, {}))
-            return copy.deepcopy(data)
+                return _normalize_live_reading(copy.deepcopy(data.get(zone_id, {})))
+            return {zid: _normalize_live_reading(copy.deepcopy(val)) for zid, val in data.items()}
 
     def set_live_telemetry(self, zone_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if self._firebase_ready:
-            fb_rtdb.reference(f"live_telemetry/{zone_id}").set(payload)
-            return copy.deepcopy(payload)
+            if "sensors" in payload and "actuators" in payload:
+                live_payload = copy.deepcopy(payload)
+            else:
+                zone_meta = self.get_zone(zone_id) or {}
+                zone_acts = self.get_actuators(zone_id)
+                lu = payload.get("last_updated")
+                now_sec = int(lu // 1000) if isinstance(lu, (int, float)) and lu > 10**12 else (int(lu) if lu else None)
+                live_payload = format_esp_telemetry_payload(
+                    zone_id,
+                    zone_meta.get("name", zone_id),
+                    temperature=float(payload.get("temperature", 24.0)),
+                    air_humidity=float(payload.get("air_humidity", 60.0)),
+                    soil_moisture=float(payload.get("soil_moisture", 50.0)),
+                    luminosity=float(payload.get("luminosity", 5000.0)),
+                    co_level=float(payload.get("co_level", 16.0)),
+                    rain=bool(payload.get("rain", False)),
+                    zone_acts=zone_acts,
+                    now_sec=now_sec,
+                )
+            fb_rtdb.reference(f"greencare/zones/{zone_id}/live").set(live_payload)
+            return copy.deepcopy(live_payload)
         with self._lock:
             self._state["rtdb"]["live_telemetry"][zone_id] = copy.deepcopy(payload)
             self._persist_local()
@@ -502,8 +674,23 @@ class DataStore:
 
     def get_actuators(self, zone_id: str | None = None) -> dict[str, Any]:
         if self._firebase_ready:
-            path = f"actuators/{zone_id}" if zone_id else "actuators"
-            return fb_rtdb.reference(path).get() or {}
+            if zone_id:
+                esp_acts = fb_rtdb.reference(f"greencare/zones/{zone_id}/live/actuators").get() or {}
+                with self._lock:
+                    meta = copy.deepcopy(self._actuator_meta.get(zone_id, {}))
+                return _zone_acts_from_esp(esp_acts, meta)
+            raw_zones = fb_rtdb.reference("greencare/zones").get() or {}
+            if not isinstance(raw_zones, dict):
+                return {}
+            result: dict[str, Any] = {}
+            with self._lock:
+                for zid, zdoc in raw_zones.items():
+                    if not isinstance(zdoc, dict):
+                        continue
+                    live = zdoc.get("live") if isinstance(zdoc.get("live"), dict) else {}
+                    esp_acts = live.get("actuators") if isinstance(live.get("actuators"), dict) else {}
+                    result[zid] = _zone_acts_from_esp(esp_acts, copy.deepcopy(self._actuator_meta.get(zid, {})))
+            return result
         with self._lock:
             data = self._state["rtdb"]["actuators"]
             if zone_id:
@@ -512,9 +699,24 @@ class DataStore:
 
     def update_actuator(self, zone_id: str, actuator_name: str, payload: dict[str, Any]) -> dict[str, Any]:
         if self._firebase_ready:
-            ref = fb_rtdb.reference(f"actuators/{zone_id}/{actuator_name}")
-            ref.update(payload)
-            return ref.get() or payload
+            with self._lock:
+                zone_meta = self._actuator_meta.setdefault(zone_id, {})
+                act_meta = zone_meta.setdefault(actuator_name, {})
+                act_meta.update(payload)
+
+            if "state" in payload:
+                state_val = bool(payload["state"])
+                esp_key_map = {
+                    "pump": ("pump", "ON" if state_val else "OFF"),
+                    "ventilation": ("fan", "ON" if state_val else "OFF"),
+                    "led_lights": ("light", "ON" if state_val else "OFF"),
+                    "roof_hatch": ("rain_shelter", "Open" if state_val else "Closed"),
+                }
+                if actuator_name in esp_key_map:
+                    esp_key, esp_val = esp_key_map[actuator_name]
+                    fb_rtdb.reference(f"greencare/zones/{zone_id}/live/actuators").update({esp_key: esp_val})
+                    fb_rtdb.reference(f"greencare/zones/{zone_id}/live/last_updated").set(int(time.time() * 1000))
+            return self.get_actuators(zone_id).get(actuator_name, payload)
         with self._lock:
             zone_acts = self._state["rtdb"]["actuators"].setdefault(zone_id, {})
             current = zone_acts.setdefault(actuator_name, {})
@@ -523,30 +725,31 @@ class DataStore:
             return copy.deepcopy(current)
 
     def get_active_anomalies(self) -> dict[str, Any]:
-        if self._firebase_ready:
-            return fb_rtdb.reference("alerts/active_anomalies").get() or {}
+        if self._firebase_ready and self._history:
+            return self._history.get_active_anomalies()
         with self._lock:
-            return copy.deepcopy(self._state["rtdb"]["alerts"]["active_anomalies"])
+            return copy.deepcopy(self._state.get("rtdb", {}).get("alerts", {}).get("active_anomalies", {}))
 
     def upsert_active_anomaly(self, alert_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        if self._firebase_ready:
-            fb_rtdb.reference(f"alerts/active_anomalies/{alert_id}").set(payload)
+        if self._firebase_ready and self._history:
+            self._history.upsert_active_anomaly(alert_id, payload)
             return copy.deepcopy(payload)
         with self._lock:
-            self._state["rtdb"]["alerts"]["active_anomalies"][alert_id] = copy.deepcopy(payload)
+            alerts = self._state.setdefault("rtdb", {}).setdefault("alerts", {}).setdefault("active_anomalies", {})
+            alerts[alert_id] = copy.deepcopy(payload)
             self._persist_local()
             return copy.deepcopy(payload)
 
     def acknowledge_anomaly(self, alert_id: str, user_action: str = "ACKNOWLEDGED_BY_ADMIN") -> dict[str, Any] | None:
-        if self._firebase_ready:
-            ref = fb_rtdb.reference(f"alerts/active_anomalies/{alert_id}")
-            current = ref.get()
+        if self._firebase_ready and self._history:
+            current = self._history.get_active_anomaly(alert_id)
             if not current:
                 return None
-            ref.update({"acknowledged": True})
             current["acknowledged"] = True
-            self._fs_client.collection("anomaly_logs").add(
+            self._history.upsert_active_anomaly(alert_id, current)
+            self._history.append_anomaly_log(
                 {
+                    "id": f"log_{uuid.uuid4().hex[:8]}",
                     "zone_id": current.get("zone_id"),
                     "plant_id": current.get("plant_id"),
                     "anomaly_type": current.get("anomaly_type"),
@@ -590,9 +793,30 @@ class DataStore:
 
     # --------------------------------------------------------------- Firestore
 
+    @staticmethod
+    def _normalize_zone_meta(zone_id: str, raw: dict[str, Any]) -> dict[str, Any]:
+        live = raw.get("live") if isinstance(raw.get("live"), dict) else {}
+        created_raw = raw.get("created_at") or live.get("last_updated") or int(time.time())
+        created_sec = int(created_raw // 1000) if isinstance(created_raw, (int, float)) and created_raw > 10**12 else int(created_raw or time.time())
+        return {
+            "id": raw.get("id") or live.get("zone_id") or zone_id,
+            "name": raw.get("name") or live.get("zone_name") or zone_id,
+            "location": raw.get("location") or raw.get("description") or "Serre Chott Mariem",
+            "species": raw.get("species") or "Mixed",
+            "growth_stage": raw.get("growth_stage") or "CHILD",
+            "plant_count": raw.get("plant_count") or 10,
+            "created_at": created_sec,
+            "is_active": raw.get("is_active", True),
+        }
+
     def list_zones(self) -> list[dict[str, Any]]:
         if self._firebase_ready:
-            docs = [doc.to_dict() | {"id": doc.id} for doc in self._fs_client.collection("zones").stream()]
+            raw_zones = fb_rtdb.reference("greencare/zones").get() or {}
+            docs = [
+                self._normalize_zone_meta(zid, zdoc)
+                for zid, zdoc in raw_zones.items()
+                if isinstance(zdoc, dict)
+            ]
             return sorted(docs, key=lambda d: d.get("id", ""))
         with self._lock:
             zones = list(self._state["firestore"]["zones"].values())
@@ -600,19 +824,78 @@ class DataStore:
 
     def get_zone(self, zone_id: str) -> dict[str, Any] | None:
         if self._firebase_ready:
-            snap = self._fs_client.collection("zones").document(zone_id).get()
-            return (snap.to_dict() | {"id": snap.id}) if snap.exists else None
+            raw = fb_rtdb.reference(f"greencare/zones/{zone_id}").get()
+            return self._normalize_zone_meta(zone_id, raw) if isinstance(raw, dict) else None
         with self._lock:
             z = self._state["firestore"]["zones"].get(zone_id)
             return copy.deepcopy(z) if z else None
 
-    def list_plants(self, zone_id: str | None = None) -> list[dict[str, Any]]:
+    def upsert_zone(self, zone_id: str, name: str, description: str = "") -> dict[str, Any]:
+        """Ensure RTDB /greencare/zones/{zone_id}/live exists (no Firestore)."""
+        now = int(time.time())
+        default_actuators = {
+            "pump": {"state": False, "auto_cutoff_sec": 30, "started_at": None},
+            "roof_hatch": {"state": False},
+            "ventilation": {"state": False},
+            "led_lights": {"state": False, "mode": "AUTO_16H"},
+        }
+        default_live = format_esp_telemetry_payload(
+            zone_id,
+            name,
+            temperature=24.0,
+            air_humidity=62.0,
+            soil_moisture=52.0,
+            luminosity=5000.0,
+            co_level=18.0,
+            rain=False,
+            zone_acts=default_actuators,
+            now_sec=now,
+        )
+
         if self._firebase_ready:
-            col = self._fs_client.collection("plants")
-            query = col.where(filter=FieldFilter("zone_id", "==", zone_id)) if zone_id else col
-            return [doc.to_dict() | {"id": doc.id} for doc in query.stream()]
+            zone_ref = fb_rtdb.reference(f"greencare/zones/{zone_id}")
+            existing = zone_ref.get() or {}
+            existing_live = existing.get("live") if isinstance(existing, dict) else None
+            if not isinstance(existing_live, dict):
+                zone_ref.child("live").set(default_live)
+            else:
+                zone_ref.child("live").update({"zone_id": zone_id, "zone_name": name})
+            return self._normalize_zone_meta(zone_id, {**(existing if isinstance(existing, dict) else {}), "id": zone_id, "name": name, "description": description})
+
         with self._lock:
-            plants = list(self._state["firestore"]["plants"].values())
+            existing = self._state["firestore"]["zones"].get(zone_id, {})
+            doc_payload = {
+                "id": zone_id,
+                "name": name,
+                "location": description or existing.get("location") or "Serre Chott Mariem",
+                "species": existing.get("species") or "Mixed",
+                "growth_stage": existing.get("growth_stage") or "CHILD",
+                "plant_count": existing.get("plant_count") or 10,
+                "created_at": existing.get("created_at") or now,
+            }
+            self._state["firestore"]["zones"][zone_id] = doc_payload
+            self._state["rtdb"]["live_telemetry"].setdefault(zone_id, default_live)
+            self._state["rtdb"]["actuators"].setdefault(zone_id, default_actuators)
+            self._persist_local()
+            return copy.deepcopy(doc_payload)
+
+    def delete_zone(self, zone_id: str) -> None:
+        """Remove a greenhouse zone from RTDB (/greencare/zones/{zone_id})."""
+        if self._firebase_ready:
+            fb_rtdb.reference(f"greencare/zones/{zone_id}").delete()
+            return
+
+        with self._lock:
+            self._state["firestore"]["zones"].pop(zone_id, None)
+            self._state["rtdb"]["live_telemetry"].pop(zone_id, None)
+            self._state["rtdb"]["actuators"].pop(zone_id, None)
+            self._persist_local()
+
+    def list_plants(self, zone_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            plants = list(self._state.get("firestore", {}).get("plants", {}).values())
+            if not plants:
+                plants = list(_build_seed_state(self.settings)["firestore"]["plants"].values())
             if zone_id:
                 plants = [p for p in plants if p.get("zone_id") == zone_id]
             return copy.deepcopy(plants)
@@ -797,31 +1080,11 @@ class DataStore:
             return copy.deepcopy(filtered)
 
     def list_anomaly_logs(self, zone_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
-        if self._firebase_ready:
-            query: Any = self._fs_client.collection("anomaly_logs")
-            if zone_id:
-                query = query.where(filter=FieldFilter("zone_id", "==", zone_id))
-            try:
-                return [
-                    d.to_dict() | {"id": d.id}
-                    for d in query.order_by("timestamp", direction=fb_firestore.Query.DESCENDING).limit(limit).stream()
-                ]
-            except Exception as exc:
-                if "index" not in str(exc).lower():
-                    raise
-                rows = [
-                    d.to_dict() | {"id": d.id}
-                    for d in self._fs_client.collection("anomaly_logs")
-                    .order_by("timestamp", direction=fb_firestore.Query.DESCENDING)
-                    .limit(limit * 4)
-                    .stream()
-                ]
-                if zone_id:
-                    rows = [r for r in rows if r.get("zone_id") == zone_id]
-                return rows[:limit]
+        if self._firebase_ready and self._history:
+            return self._history.list_anomaly_logs(zone_id=zone_id, limit=limit)
 
         with self._lock:
-            logs = self._state["firestore"]["anomaly_logs"]
+            logs = self._state.get("firestore", {}).get("anomaly_logs", [])
             if zone_id:
                 logs = [l for l in logs if l.get("zone_id") == zone_id]
             sorted_logs = sorted(logs, key=lambda l: l.get("timestamp", 0), reverse=True)
@@ -831,11 +1094,11 @@ class DataStore:
         payload = copy.deepcopy(doc)
         if "id" not in payload:
             payload["id"] = f"log_{uuid.uuid4().hex[:8]}"
-        if self._firebase_ready:
-            self._fs_client.collection("anomaly_logs").document(payload["id"]).set(payload)
+        if self._firebase_ready and self._history:
+            self._history.append_anomaly_log(payload)
             return payload
         with self._lock:
-            self._state["firestore"]["anomaly_logs"].insert(0, payload)
+            self._state.setdefault("firestore", {}).setdefault("anomaly_logs", []).insert(0, payload)
             self._persist_local()
             return payload
 
@@ -869,20 +1132,14 @@ class DataStore:
             } | _chat_metadata(conversation, suggestions, context_summary, previously_shown)
 
         new_conversation = {"id": conv_id, "user_id": user_id, "messages": []}
-        if self._firebase_ready:
-            ref = self._fs_client.collection("chat_conversations").document(conv_id)
-
-            @fb_firestore.transactional
-            def save(transaction):
-                snap = ref.get(transaction=transaction)
-                updated = updated_turn(snap.to_dict() if snap.exists else new_conversation)
-                transaction.set(ref, updated)
-                return updated
-
-            return save(self._fs_client.transaction())
+        if self._firebase_ready and self._history:
+            existing = self._history.get_conversation_raw(conv_id)
+            updated = updated_turn(existing if existing is not None else new_conversation)
+            self._history.upsert_conversation(conv_id, user_id, now, updated)
+            return updated
 
         with self._lock:
-            convs = self._state["firestore"]["chat_conversations"]
+            convs = self._state.setdefault("firestore", {}).setdefault("chat_conversations", {})
             convs[conv_id] = updated_turn(convs.get(conv_id, new_conversation))
             self._persist_local()
             return copy.deepcopy(convs[conv_id])
@@ -895,49 +1152,33 @@ class DataStore:
         context_summary: dict[str, Any] | None = None,
         previously_shown: list[str] | None = None,
     ) -> None:
-        if self._firebase_ready:
-            ref = self._fs_client.collection("chat_conversations").document(conv_id)
-
-            @fb_firestore.transactional
-            def save(transaction):
-                snap = ref.get(transaction=transaction)
-                doc = snap.to_dict() if snap.exists else None
-                if doc and doc.get("user_id") == user_id:
-                    transaction.update(ref, _chat_metadata(doc, suggestions, context_summary, previously_shown))
-
-            save(self._fs_client.transaction())
+        if self._firebase_ready and self._history:
+            doc = self._history.get_conversation(conv_id, user_id)
+            if doc:
+                doc.update(_chat_metadata(doc, suggestions, context_summary, previously_shown))
+                self._history.upsert_conversation(conv_id, user_id, int(doc.get("timestamp", time.time())), doc)
             return
         with self._lock:
-            conv = self._state["firestore"]["chat_conversations"].get(conv_id)
+            conv = self._state.get("firestore", {}).get("chat_conversations", {}).get(conv_id)
             if not conv or conv.get("user_id") != user_id:
                 return
             conv.update(_chat_metadata(conv, suggestions, context_summary, previously_shown))
             self._persist_local()
 
     def get_conversation(self, conv_id: str, user_id: str) -> dict[str, Any] | None:
-        if self._firebase_ready:
-            snap = self._fs_client.collection("chat_conversations").document(conv_id).get()
-            if not snap.exists:
-                return None
-            doc = snap.to_dict() or {}
-            return doc if doc.get("user_id") == user_id else None
+        if self._firebase_ready and self._history:
+            return self._history.get_conversation(conv_id, user_id)
         with self._lock:
-            conv = self._state["firestore"]["chat_conversations"].get(conv_id)
+            conv = self._state.get("firestore", {}).get("chat_conversations", {}).get(conv_id)
             if not conv or conv.get("user_id") != user_id:
                 return None
             return copy.deepcopy(conv)
 
     def list_conversations(self, user_id: str) -> list[dict[str, Any]]:
-        if self._firebase_ready:
-            docs = [
-                d.to_dict()
-                for d in self._fs_client.collection("chat_conversations")
-                .where(filter=FieldFilter("user_id", "==", user_id))
-                .stream()
-            ]
-            return sorted(docs, key=lambda c: c.get("timestamp", 0), reverse=True)
+        if self._firebase_ready and self._history:
+            return self._history.list_conversations(user_id)
         with self._lock:
-            convs = [c for c in self._state["firestore"]["chat_conversations"].values() if c.get("user_id") == user_id]
+            convs = [c for c in self._state.get("firestore", {}).get("chat_conversations", {}).values() if c.get("user_id") == user_id]
             return sorted(copy.deepcopy(convs), key=lambda c: c.get("timestamp", 0), reverse=True)
 
 

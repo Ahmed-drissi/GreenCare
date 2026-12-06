@@ -47,7 +47,11 @@ export const RfidScanAlertBanner: React.FC = () => {
     () =>
       Object.entries(zonesMap).map(([id, z]) => ({
         ...z,
-        id: z.id || id,
+        id: z.id || z.live?.zone_id || id,
+        name: z.name || z.live?.zone_name || id,
+        is_active: z.is_active ?? true,
+        created_at: z.created_at || z.live?.last_updated || 0,
+        updated_at: z.updated_at || z.live?.last_updated || 0,
       })),
     [zonesMap]
   );
@@ -59,8 +63,9 @@ export const RfidScanAlertBanner: React.FC = () => {
     lastScan!.timestamp !== dismissedTs;
 
   const zoneName = useMemo(() => {
-    if (!lastScan?.zone_id) return "Unknown Zone";
-    return zonesMap[lastScan.zone_id]?.name || lastScan.zone_id;
+    if (!lastScan?.zone_id) return "Unspecified Zone";
+    const z = zonesMap[lastScan.zone_id];
+    return z?.name || z?.live?.zone_name || lastScan.zone_id;
   }, [lastScan, zonesMap]);
 
   const handleOpenAuthorize = () => {

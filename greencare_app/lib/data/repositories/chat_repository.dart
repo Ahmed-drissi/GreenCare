@@ -281,17 +281,17 @@ class ChatRepository {
     final q = question.toLowerCase();
     final t = gh.microclimate.airTemperature.toStringAsFixed(1);
     final h = gh.microclimate.airHumidity.round();
-    final m = dry.soilMoisture.round();
+    final dryStatus = dry.isDry ? (fr ? 'Sec' : 'Dry') : (fr ? 'Humide' : 'Wet');
 
     if (q.contains('arros') || q.contains('water') || q.contains('irrig')) {
-      final seconds = dry.soilMoisture < 35 ? 45 : 25;
+      final seconds = dry.isDry ? 45 : 25;
       return ChatMessage(
         id: nextId(),
         author: ChatAuthor.assistant,
         sentAt: DateTime.now(),
         text: fr
-            ? "Oui, mais seulement la zone ${dry.code}. Son humidité est à $m %, sous le seuil de 35 %. Les autres zones sont dans la plage optimale et la météo n'annonce pas de pluie. Je propose un arrosage court au pied."
-            : 'Yes, but only zone ${dry.code}. Its moisture is at $m%, below the 35% threshold. The other zones are within the optimal range and no rain is forecast. I suggest a short root-level watering.',
+            ? "Oui, la zone ${dry.code} signale un sol $dryStatus. Les autres zones sont suivies en temps réel et la météo n'annonce pas de pluie. Je propose un arrosage court au pied."
+            : 'Yes, zone ${dry.code} currently reports soil status "$dryStatus". Other zones are tracked live and no rain is forecast. I suggest a short root-level watering.',
         action: ProposedWatering(
           zoneId: dry.id,
           zoneCode: dry.code,
@@ -335,8 +335,8 @@ class ChatRepository {
       author: ChatAuthor.assistant,
       sentAt: DateTime.now(),
       text: fr
-          ? 'Résumé en direct : $t °C, $h % d\'humidité, réservoir à ${gh.tank.percent} %. La zone ${dry.code} est la plus sèche ($m %). Voulez-vous que je planifie un arrosage ?'
-          : 'Live summary: $t °C, $h% humidity, reservoir at ${gh.tank.percent}%. Zone ${dry.code} is the driest ($m%). Shall I schedule a watering?',
+          ? 'Résumé en direct : $t °C, $h % d\'humidité, gaz ${gh.safety.gasStatus}. La zone ${dry.code} indique un sol $dryStatus. Voulez-vous que je planifie un arrosage ?'
+          : 'Live summary: $t °C, $h% humidity, gas ${gh.safety.gasStatus}. Zone ${dry.code} soil status is $dryStatus. Shall I schedule a watering?',
     );
   }
 
@@ -461,7 +461,6 @@ class ChatRepository {
     List<String> previousSuggestions,
   ) {
     final fr = lang == 'fr';
-    final moist = dry.soilMoisture.round();
     final temp = gh.microclimate.airTemperature;
     String key(String text) => text.toLowerCase().replaceAll(
       RegExp(r'\s*\([\d.,]+\s*(?:%|°c)\)|[?!.]'),
@@ -469,10 +468,10 @@ class ChatRepository {
     ).trim();
     final seen = previousSuggestions.map(key).toSet();
     return [
-      if (moist < 45)
+      if (dry.isDry)
         (fr
-            ? 'Arroser la zone ${dry.code} ($moist%) ?'
-            : 'Water zone ${dry.code} ($moist%)?')
+            ? 'Arroser la zone ${dry.code} (Sol Sec) ?'
+            : 'Water zone ${dry.code} (Soil Dry)?')
       else
         (fr ? 'État de la zone ${dry.code} ?' : 'Status of zone ${dry.code}?'),
       if (temp >= 28.0)
@@ -482,8 +481,8 @@ class ChatRepository {
       else
         (fr ? 'Comparer les zones' : 'Compare all zones'),
       fr
-          ? 'Niveau du réservoir (${gh.tank.percent}%) ?'
-          : 'Check water tank (${gh.tank.percent}%)?',
+          ? 'État gaz (${gh.safety.gasStatus}) ?'
+          : 'Check gas status (${gh.safety.gasStatus})?',
       fr ? 'Quels capteurs faut-il surveiller ?' : 'Which sensors should I watch?',
       fr ? 'Y a-t-il des alertes actives ?' : 'Are there active alerts?',
       fr ? 'Comment réduire les pertes en eau ?' : 'How can I reduce water loss?',

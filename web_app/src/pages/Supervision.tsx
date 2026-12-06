@@ -22,7 +22,7 @@ import {
   sendAssistantChatApi,
   updateActuatorApi,
 } from "@/services/api";
-import type { ChatResponse, LiveSnapshot } from "@/types/greencare";
+import type { ChatResponse, LiveSnapshot, LiveTelemetryReading, ZoneActuators, ZoneMeta } from "@/types/greencare";
 import { LiveGauges } from "@/components/LiveGauges";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,6 +31,95 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { cn, formatUnixTime } from "@/lib/utils";
+
+function parseRtdbZonesSnapshot(
+  rawZones: Record<string, any>,
+  fallbackZones: ZoneMeta[] = []
+): {
+  zones: ZoneMeta[];
+  live_telemetry: Record<string, LiveTelemetryReading>;
+  actuators: Record<string, ZoneActuators>;
+} {
+  const fallbackById = new Map(fallbackZones.map((z) => [z.id, z]));
+  const zones: ZoneMeta[] = [];
+  const live_telemetry: Record<string, LiveTelemetryReading> = {};
+  const actuators: Record<string, ZoneActuators> = {};
+
+  for (const [zid, zdoc] of Object.entries(rawZones || {})) {
+    if (!zdoc || typeof zdoc !== "object") continue;
+    const live = zdoc.live && typeof zdoc.live === "object" ? zdoc.live : zdoc;
+    const fb = fallbackById.get(zid);
+    const lu = Number(live.last_updated || zdoc.created_at || 0);
+    const luSec = lu > 1e12 ? Math.floor(lu / 1000) : lu;
+
+    zones.push({
+      id: zid,
+      name: zdoc.name || live.zone_name || fb?.name || zid,
+      location: zdoc.location || zdoc.description || fb?.location || "Serre Chott Mariem",
+      species: zdoc.species || fb?.species || "Mixed",
+      growth_stage: zdoc.growth_stage || fb?.growth_stage || "CHILD",
+      plant_count: Number(zdoc.plant_count ?? fb?.plant_count ?? 10),
+      created_at: fb?.created_at || luSec,
+    });
+
+    const sensors = live.sensors;
+    if (sensors && typeof sensors === "object") {
+      const soilStatusRaw = String(sensors.soil_status || "").trim();
+      const soilStatus = soilStatusRaw
+        ? soilStatusRaw.toLowerCase().includes("dry")
+          ? "Dry"
+          : "Wet"
+        : Number(sensors.soil_moisture_percent ?? 50) < 45
+          ? "Dry"
+          : "Wet";
+      const rainStatus = String(sensors.rain_status || "No Rain");
+      const rainStr = rainStatus.toLowerCase();
+      const gasStatus = String(sensors.gas_status || "Clean Air");
+      const gasStr = gasStatus.toLowerCase();
+      const lightStatus = String(sensors.light_status || "Bright");
+      const lightStr = lightStatus.toLowerCase();
+      const lux = lightStr.includes("bright") ? 6500 : lightStr.includes("dim") || lightStr.includes("mod") ? 2200 : 300;
+      live_telemetry[zid] = {
+        soil_status: soilStatus,
+        rain_status: rainStatus,
+        gas_status: gasStatus,
+        light_status: lightStatus,
+        soil_moisture: Number(sensors.soil_moisture_percent ?? (soilStatus === "Dry" ? 20 : 75)),
+        temperature: Number(sensors.temperature_c ?? 0),
+        air_humidity: Number(sensors.humidity_percent ?? 0),
+        luminosity: Number(live.luminosity ?? lux),
+        water_tank_level: Number(live.water_tank_level ?? 80),
+        co_level: Number(live.co_level ?? (gasStr.includes("clean") ? 16 : 180)),
+        rain: !rainStr.includes("no") && rainStr.includes("rain"),
+        last_updated: luSec,
+      };
+    }
+
+    const espActs = live.actuators;
+    if (espActs && typeof espActs === "object") {
+      actuators[zid] = {
+        pump: {
+          state: String(espActs.pump || "OFF").toUpperCase() === "ON",
+          auto_cutoff_sec: 30,
+          started_at: null,
+        },
+        ventilation: {
+          state: String(espActs.fan || "OFF").toUpperCase() === "ON",
+        },
+        led_lights: {
+          state: String(espActs.light || "OFF").toUpperCase() === "ON",
+          mode: "AUTO_16H",
+        },
+        roof_hatch: {
+          state: String(espActs.rain_shelter || "Closed").toLowerCase() === "open",
+        },
+      };
+    }
+  }
+
+  zones.sort((a, b) => a.id.localeCompare(b.id));
+  return { zones, live_telemetry, actuators };
+}
 
 export const Supervision: React.FC = () => {
   const queryClient = useQueryClient();
@@ -58,38 +147,24 @@ export const Supervision: React.FC = () => {
   // Direct RTDB real-time listener (Firebase mode) OR SSE live stream (Simulator mode)
   useEffect(() => {
     if (isFirebaseConfigured && rtdb) {
-      const unsubTelemetry = onValue(ref(rtdb, "live_telemetry"), (snap) => {
+      const unsubZones = onValue(ref(rtdb, "greencare/zones"), (snap) => {
         const val = snap.val();
-        if (val) {
+        if (val && typeof val === "object") {
           setStreamConnected(true);
-          setStreamSnapshot((prev) => ({
-            mode: "firebase",
-            zones: prev?.zones || initialData?.zones || [],
-            live_telemetry: val,
-            actuators: prev?.actuators || initialData?.actuators || {},
-            active_anomalies: prev?.active_anomalies || initialData?.active_anomalies || {},
-          }));
-        }
-      });
-      const unsubActuators = onValue(ref(rtdb, "actuators"), (snap) => {
-        const val = snap.val();
-        if (val) {
-          setStreamSnapshot((prev) =>
-            prev
-              ? { ...prev, actuators: val }
-              : {
-                  mode: "firebase",
-                  zones: initialData?.zones || [],
-                  live_telemetry: initialData?.live_telemetry || {},
-                  actuators: val,
-                  active_anomalies: initialData?.active_anomalies || {},
-                }
-          );
+          setStreamSnapshot((prev) => {
+            const parsed = parseRtdbZonesSnapshot(val, prev?.zones || initialData?.zones || []);
+            return {
+              mode: "firebase",
+              zones: parsed.zones,
+              live_telemetry: parsed.live_telemetry,
+              actuators: parsed.actuators,
+              active_anomalies: prev?.active_anomalies || initialData?.active_anomalies || {},
+            };
+          });
         }
       });
       return () => {
-        unsubTelemetry();
-        unsubActuators();
+        unsubZones();
       };
     }
 
@@ -252,12 +327,14 @@ export const Supervision: React.FC = () => {
         })}
       </div>
 
-      {/* CO Safety Banner if dangerous */}
-      {reading && reading.co_level >= 50 && (
+      {/* Gas Safety Banner if dangerous */}
+      {reading &&
+        ((reading.gas_status && !reading.gas_status.toLowerCase().includes("clean")) ||
+          reading.co_level >= 50) && (
         <div className="flex items-center justify-between rounded-xl border border-critical/40 bg-criticalSoft px-4 py-3 text-sm text-critical">
           <div className="flex items-center gap-2 font-semibold">
             <Flame className="h-5 w-5" />
-            High CO / Smoke Concentration Detected ({reading.co_level.toFixed(0)} ppm) in{" "}
+            Gas / Smoke Alert ({reading.gas_status || `${reading.co_level.toFixed(0)} ppm`}) in{" "}
             {activeZoneMeta?.name || selectedZone}!
           </div>
           <Badge variant="critical">Safety Protocol</Badge>
@@ -273,25 +350,32 @@ export const Supervision: React.FC = () => {
           <div className="flex items-center justify-between rounded-xl border border-hairline bg-surface px-4 py-3">
             <div className="flex items-center gap-2.5">
               <Sun className="h-4 w-4 text-warning" />
-              <span className="text-xs font-medium text-inkMuted">Luminosity</span>
+              <span className="text-xs font-medium text-inkMuted">Light Status</span>
             </div>
-            <span className="font-mono text-sm font-semibold tabular-nums">
-              {reading.luminosity.toFixed(0)} Lux
-            </span>
+            <Badge
+              variant={
+                (reading.light_status || "Bright").toLowerCase().includes("bright")
+                  ? "default"
+                  : "secondary"
+              }
+            >
+              {reading.light_status || "Bright"}
+            </Badge>
           </div>
           <div className="flex items-center justify-between rounded-xl border border-hairline bg-surface px-4 py-3">
             <div className="flex items-center gap-2.5">
               <Flame className="h-4 w-4 text-inkMuted" />
-              <span className="text-xs font-medium text-inkMuted">CO Level</span>
+              <span className="text-xs font-medium text-inkMuted">Gas Status</span>
             </div>
-            <span
-              className={cn(
-                "font-mono text-sm font-semibold tabular-nums",
-                reading.co_level >= 50 ? "text-critical" : "text-ink"
-              )}
+            <Badge
+              variant={
+                (reading.gas_status || "Clean Air").toLowerCase().includes("clean")
+                  ? "default"
+                  : "critical"
+              }
             >
-              {reading.co_level.toFixed(1)} ppm
-            </span>
+              {reading.gas_status || "Clean Air"}
+            </Badge>
           </div>
           <div className="flex items-center justify-between rounded-xl border border-hairline bg-surface px-4 py-3">
             <div className="flex items-center gap-2.5">
@@ -299,7 +383,7 @@ export const Supervision: React.FC = () => {
               <span className="text-xs font-medium text-inkMuted">Rain Sensor</span>
             </div>
             <Badge variant={reading.rain ? "water" : "secondary"}>
-              {reading.rain ? "Raining" : "Dry"}
+              {reading.rain_status || (reading.rain ? "Rain" : "No Rain")}
             </Badge>
           </div>
           <div className="flex items-center justify-between rounded-xl border border-hairline bg-surface px-4 py-3">

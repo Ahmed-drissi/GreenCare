@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { onValue, push, ref, remove, set, update } from "firebase/database";
+import { useQueryClient } from "@tanstack/react-query";
+import { onValue, ref, remove, set, update } from "firebase/database";
 import {
   CreditCard,
   Edit3,
@@ -9,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { isFirebaseConfigured, rtdb } from "@/firebase/config";
+import { deleteZoneFromBackendApi, syncZoneToBackendApi } from "@/services/api";
 import type { AccessZone, RfidCard, RfidCardStatus } from "@/types/greencare";
 import { RfidCardEditDialog } from "@/components/RfidCardEditDialog";
 import { Badge } from "@/components/ui/badge";
@@ -38,6 +40,7 @@ const STATUS_BADGE_VARIANT: Record<RfidCardStatus, "default" | "warning" | "crit
 };
 
 export const RfidAccessManagement: React.FC = () => {
+  const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<ActiveTab>("cards");
   const [cardsMap, setCardsMap] = useState<Record<string, RfidCard>>({});
   const [zonesMap, setZonesMap] = useState<Record<string, AccessZone>>({});
@@ -110,10 +113,13 @@ export const RfidAccessManagement: React.FC = () => {
     return Object.entries(zonesMap)
       .map(([id, z]) => ({
         ...z,
-        id: z.id || id,
+        id: z.id || z.live?.zone_id || id,
+        name: z.name || z.live?.zone_name || id,
         is_active: z.is_active ?? true,
+        created_at: z.created_at || z.live?.last_updated || 0,
+        updated_at: z.updated_at || z.live?.last_updated || 0,
       }))
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .sort((a, b) => a.id.localeCompare(b.id));
   }, [zonesMap]);
 
   const cards = useMemo<RfidCard[]>(() => {
@@ -239,20 +245,48 @@ export const RfidAccessManagement: React.FC = () => {
           description: trimmedDesc || null,
           is_active: zoneIsActive,
           updated_at: now,
+          "live/zone_id": editingZone.id,
+          "live/zone_name": trimmedName,
+        });
+        await syncZoneToBackendApi(editingZone.id, {
+          name: trimmedName,
+          description: trimmedDesc,
         });
       } else {
-        const newZoneRef = push(ref(rtdb, "greencare/zones"));
-        const zoneId = newZoneRef.key;
-        if (!zoneId) throw new Error("Failed to generate zone ID.");
-        await set(newZoneRef, {
-          id: zoneId,
-          name: trimmedName,
+        const maxZoneNum = zones.reduce((max, z) => {
+          const match = /^zone_(\d+)$/.exec(z.id);
+          return match ? Math.max(max, Number(match[1])) : max;
+        }, 0);
+        const zoneId = `zone_${maxZoneNum + 1}`;
+        await set(ref(rtdb, `greencare/zones/${zoneId}`), {
           ...(trimmedDesc ? { description: trimmedDesc } : {}),
-          is_active: zoneIsActive,
-          created_at: now,
-          updated_at: now,
+          ...(zoneIsActive === false ? { is_active: false } : {}),
+          live: {
+            zone_id: zoneId,
+            zone_name: trimmedName,
+            sensors: {
+              temperature_c: 24.0,
+              humidity_percent: 62,
+              soil_status: "Wet",
+              rain_status: "No Rain",
+              gas_status: "Clean Air",
+              light_status: "Bright",
+            },
+            actuators: {
+              pump: "OFF",
+              fan: "OFF",
+              light: "OFF",
+              rain_shelter: "Closed",
+            },
+            last_updated: now,
+          },
+        });
+        await syncZoneToBackendApi(zoneId, {
+          name: trimmedName,
+          description: trimmedDesc,
         });
       }
+      await queryClient.invalidateQueries({ queryKey: ["live-telemetry"] });
       setZoneDialogOpen(false);
     } catch (err) {
       setZoneFormError(err instanceof Error ? err.message : "Failed to save zone.");
@@ -286,6 +320,8 @@ export const RfidAccessManagement: React.FC = () => {
         updates[`greencare/rfid_cards/${card.uid}/allowed_zones/${deletingZone.id}`] = null;
       }
       await update(ref(rtdb), updates);
+      await deleteZoneFromBackendApi(deletingZone.id);
+      await queryClient.invalidateQueries({ queryKey: ["live-telemetry"] });
       setDeletingZone(null);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Failed to delete zone.");
@@ -496,7 +532,7 @@ export const RfidAccessManagement: React.FC = () => {
                             <div className="flex flex-wrap gap-1">
                               {allowedZoneIds.map((zId) => (
                                 <Badge key={zId} variant="secondary" className="text-[11px]">
-                                  {zonesMap[zId]?.name || zId}
+                                  {zonesMap[zId]?.name || zonesMap[zId]?.live?.zone_name || zId}
                                 </Badge>
                               ))}
                             </div>
