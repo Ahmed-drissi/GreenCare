@@ -1004,6 +1004,42 @@ abstract class AppLocalizations {
   /// **'New conversation'**
   String get newConversation;
 
+  /// No description provided for @deleteConversation.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete conversation'**
+  String get deleteConversation;
+
+  /// No description provided for @deleteConversationConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete this conversation?'**
+  String get deleteConversationConfirmTitle;
+
+  /// No description provided for @deleteConversationConfirmBody.
+  ///
+  /// In en, this message translates to:
+  /// **'It will be permanently removed from your saved history.'**
+  String get deleteConversationConfirmBody;
+
+  /// No description provided for @deleteAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get deleteAction;
+
+  /// No description provided for @deleteConversationError.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t delete conversation. Please try again.'**
+  String get deleteConversationError;
+
+  /// No description provided for @activeConversationBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get activeConversationBadge;
+
   /// No description provided for @noHistoryTitle.
   ///
   /// In en, this message translates to:
