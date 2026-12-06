@@ -560,4 +560,74 @@ void main() {
       ghRepo.dispose();
     },
   );
+
+  testWidgets(
+    'Digital Twin renders 5 zones with Dry and Wet labels on narrow phone without overflow',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final ghRepo = _FiveZoneRepository();
+      await tester.pumpWidget(buildTestApp(ghRepo));
+      await tester.pump(const Duration(milliseconds: 50));
+      await signIn(tester);
+
+      expect(find.text('DIGITAL TWIN · 5 ZONES'), findsOneWidget);
+      expect(find.text('Humide'), findsWidgets);
+      expect(find.text('Sec'), findsWidgets);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox());
+      ghRepo.dispose();
+    },
+  );
+}
+
+class _FiveZoneRepository extends GreenhouseRepository {
+  _FiveZoneRepository()
+      : super(
+          connectDelay: const Duration(milliseconds: 10),
+          tick: const Duration(minutes: 5),
+        );
+
+  Greenhouse? _fiveZoneGh;
+
+  @override
+  Greenhouse? get greenhouse => _fiveZoneGh ?? super.greenhouse;
+
+  @override
+  Future<Greenhouse> connect({bool simulateFailure = false}) async {
+    final base = await super.connect(simulateFailure: simulateFailure);
+    _fiveZoneGh = Greenhouse(
+      id: base.id,
+      name: base.name,
+      location: base.location,
+      microclimate: base.microclimate,
+      safety: base.safety,
+      tank: base.tank,
+      zones: [
+        ...base.zones,
+        Zone(
+          id: 'z-e',
+          code: 'E',
+          species: PlantSpecies.tomato,
+          stage: GrowthStage.seedling,
+          potCount: 10,
+          soilMoisture: 75,
+          soilStatus: SoilStatus.wet,
+          lightHoursToday: 11.0,
+          microclimate: base.zones.first.microclimate,
+          temperatureHistory: base.zones.first.temperatureHistory,
+        ),
+      ],
+      actuators: base.actuators,
+      temperatureHistory: base.temperatureHistory,
+      moistureHistory: base.moistureHistory,
+      lastUpdate: base.lastUpdate,
+      nextIrrigationMinutes: base.nextIrrigationMinutes,
+    );
+    return _fiveZoneGh!;
+  }
 }

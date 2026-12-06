@@ -2,11 +2,15 @@
 """Real-time plant disease detection on Raspberry Pi using JK-TK/PlantDiseaseDetection (YOLO11 NCNN) + USB camera."""
 
 import argparse
+from collections import Counter
 import json
 import os
+import queue
 import re
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -278,11 +282,299 @@ def postprocess(
     return results
 
 
+_DISEASE_KEYWORDS = (
+    "rust",
+    "blight",
+    "spot",
+    "mold",
+    "mildew",
+    "rot",
+    "wilt",
+    "curl",
+    "virus",
+    "scorch",
+    "scab",
+    "canker",
+    "smut",
+    "anthracnose",
+    "streak",
+    "stripe",
+    "damage",
+    "yellow",
+    "discolor",
+    "decolor",
+    "charcoal",
+    "pocket",
+    "greening",
+    "leafroll",
+    "disease",
+)
+
+
+def is_healthy_class(name: str) -> bool:
+    """Return True when a model label represents a healthy leaf rather than a disease."""
+    low = name.strip().lower().replace("_", " ")
+    if "healthy" in low:
+        return True
+    if any(kw in low for kw in _DISEASE_KEYWORDS):
+        return False
+    return low.endswith(" leaf")
+
+
+def normalize_disease_label(name: str) -> str:
+    """Normalize raw model label formatting for backend reporting."""
+    return " ".join(name.replace("_", " ").split())
+
+
+class DiseaseWindowBuffer:
+    """Collect disease detections for N seconds, pause M seconds, and emit the modal disease."""
+
+    def __init__(self, window_seconds: float = 5.0, pause_seconds: float = 0.5) -> None:
+        self.window_seconds = max(0.5, float(window_seconds))
+        self.pause_seconds = max(0.0, float(pause_seconds))
+        now = time.monotonic()
+        self._waiting = False
+        self._phase_end = now + self.window_seconds
+        self._counts: Counter[str] = Counter()
+        self._score_sums: dict[str, float] = {}
+        self._inference_frames = 0
+
+    @property
+    def is_waiting(self) -> bool:
+        return self._waiting
+
+    def add_frame_detections(
+        self,
+        detections: list[tuple[int, float, tuple[int, int, int, int]]],
+        class_names: list[str],
+    ) -> None:
+        """Record non-healthy detections from a completed inference pass into the active window."""
+        if self._waiting:
+            return
+        self._inference_frames += 1
+        for class_id, score, _ in detections:
+            if class_id >= len(class_names):
+                continue
+            raw_name = class_names[class_id]
+            if is_healthy_class(raw_name):
+                continue
+            label = normalize_disease_label(raw_name)
+            self._counts[label] += 1
+            self._score_sums[label] = self._score_sums.get(label, 0.0) + float(score)
+
+    def _pop_winner(self) -> tuple[str, float, int, int, int] | None:
+        counts = self._counts
+        score_sums = self._score_sums
+        frames = self._inference_frames
+        self._counts = Counter()
+        self._score_sums = {}
+        self._inference_frames = 0
+        if not counts:
+            return None
+        total_hits = sum(counts.values())
+        best_label = max(counts.keys(), key=lambda cls: (counts[cls], score_sums[cls] / counts[cls]))
+        best_count = counts[best_label]
+        avg_conf = min(1.0, max(0.0, score_sums[best_label] / best_count))
+        return best_label, avg_conf, best_count, total_hits, frames
+
+    def step(
+        self,
+        now: float,
+        new_detections: list[tuple[int, float, tuple[int, int, int, int]]] | None,
+        class_names: list[str],
+    ) -> tuple[str, float, tuple[str, float, int, int, int] | None]:
+        """Advance window/wait timer and return (phase, seconds_left, winning_disease_or_None)."""
+        winner: tuple[str, float, int, int, int] | None = None
+
+        if not self._waiting:
+            if new_detections is not None:
+                self.add_frame_detections(new_detections, class_names)
+            if now >= self._phase_end:
+                winner = self._pop_winner()
+                if self.pause_seconds > 0:
+                    self._waiting = True
+                    self._phase_end = now + self.pause_seconds
+                else:
+                    self._phase_end = now + self.window_seconds
+        else:
+            if now >= self._phase_end:
+                self._waiting = False
+                self._phase_end = now + self.window_seconds
+
+        phase = "WAIT" if self._waiting else "BUF"
+        remaining = max(0.0, self._phase_end - now)
+        return phase, remaining, winner
+
+    def summary_suffix(self) -> str:
+        """Return compact HUD summary of the current top disease in the buffer."""
+        if not self._counts:
+            return ""
+        top_cls, top_cnt = self._counts.most_common(1)[0]
+        return f" | {top_cls} ({top_cnt})"
+
+
+class GreenCareBackendClient:
+    """Minimal stdlib HTTP client to authenticate and post plant anomalies to GreenCare backend."""
+
+    def __init__(
+        self,
+        backend_url: str,
+        firebase_api_key: str,
+        email: str,
+        password: str,
+        static_token: str = "",
+        timeout: float = 8.0,
+    ) -> None:
+        self.backend_url = backend_url.rstrip("/")
+        self.firebase_api_key = firebase_api_key.strip()
+        self.email = email.strip()
+        self.password = password
+        self._static_token = static_token.strip()
+        self.timeout = timeout
+        self._token: str | None = self._static_token or None
+        self._expires_at: float = float("inf") if self._static_token else 0.0
+
+    def _post_json(self, url: str, payload: dict[str, object], headers: dict[str, str] | None = None) -> dict[str, object]:
+        req_headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if headers:
+            req_headers.update(headers)
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
+
+    def _authenticate(self) -> str:
+        if self._static_token:
+            self._token = self._static_token
+            self._expires_at = float("inf")
+            return self._token
+
+        if self.firebase_api_key and self.email and self.password:
+            fb_url = (
+                "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword"
+                f"?key={self.firebase_api_key}"
+            )
+            try:
+                resp = self._post_json(
+                    fb_url,
+                    {"email": self.email, "password": self.password, "returnSecureToken": True},
+                )
+                id_token = str(resp.get("idToken") or "")
+                if id_token:
+                    ttl = max(300, int(resp.get("expiresIn") or 3600))
+                    self._token = id_token
+                    self._expires_at = time.monotonic() + ttl - 120
+                    return id_token
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")
+                print(f"[BackendAuth] Firebase signIn failed ({exc.code}): {err_body}")
+            except Exception as exc:
+                print(f"[BackendAuth] Firebase signIn error: {exc}")
+
+        if self.email and self.password:
+            demo_resp = self._post_json(
+                f"{self.backend_url}/admin/demo-login",
+                {"email": self.email, "password": self.password},
+            )
+            access_token = str(demo_resp.get("access_token") or "")
+            if access_token:
+                self._token = access_token
+                self._expires_at = time.monotonic() + 3600
+                return access_token
+
+        raise RuntimeError("No valid backend authentication token or credentials available.")
+
+    def _get_token(self, force_refresh: bool = False) -> str:
+        if not force_refresh and self._token and time.monotonic() < self._expires_at:
+            return self._token
+        return self._authenticate()
+
+    def send_anomaly(self, zone_id: str, plant_id: str, anomaly_type: str, confidence: float) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "zone_id": zone_id,
+            "plant_id": plant_id,
+            "anomaly_type": anomaly_type,
+            "confidence": round(min(1.0, max(0.0, float(confidence))), 4),
+        }
+        url = f"{self.backend_url}/telemetry/anomalies"
+        for attempt in range(2):
+            token = self._get_token(force_refresh=(attempt == 1))
+            try:
+                return self._post_json(url, payload, headers={"Authorization": f"Bearer {token}"})
+            except urllib.error.HTTPError as exc:
+                if exc.code == 401 and attempt == 0 and not self._static_token:
+                    self._token = None
+                    continue
+                err_body = exc.read().decode("utf-8", errors="replace")
+                raise RuntimeError(f"HTTP {exc.code}: {err_body}") from exc
+        raise RuntimeError("Failed to send anomaly after retry.")
+
+
+class AnomalyReporter:
+    """Non-blocking background worker that posts winning window detections to the backend."""
+
+    def __init__(self, client: GreenCareBackendClient, zone_id: str, plant_id: str) -> None:
+        self._client = client
+        self._zone_id = zone_id
+        self._plant_id = plant_id
+        self._queue: queue.Queue[tuple[str, float, int, int, int] | None] = queue.Queue(maxsize=10)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._worker, daemon=True)
+        self._thread.start()
+
+    def enqueue(self, disease: str, confidence: float, count: int, total_hits: int, frames: int) -> None:
+        item = (disease, confidence, count, total_hits, frames)
+        if self._queue.full():
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                pass
+        try:
+            self._queue.put_nowait(item)
+        except queue.Full:
+            pass
+
+    def _worker(self) -> None:
+        while not self._stop.is_set():
+            try:
+                item = self._queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if item is None:
+                break
+            disease, confidence, count, total_hits, frames = item
+            try:
+                resp = self._client.send_anomaly(
+                    zone_id=self._zone_id,
+                    plant_id=self._plant_id,
+                    anomaly_type=disease,
+                    confidence=confidence,
+                )
+                alert_id = resp.get("alert_id", "ok")
+                print(
+                    f"[Backend] Sent anomaly '{disease}' "
+                    f"({count}/{total_hits} hits across {frames} frames, conf={confidence:.2f}) "
+                    f"-> {self._zone_id} ({alert_id})"
+                )
+            except Exception as exc:
+                print(f"[Backend] Failed to send anomaly '{disease}': {exc}")
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self._queue.put_nowait(None)
+        except queue.Full:
+            pass
+        self._thread.join(timeout=2)
+
+
 def draw_detections(
     frame: np.ndarray,
     detections: list[tuple[int, float, tuple[int, int, int, int]]],
     class_names: list[str],
     inf_fps: float,
+    status_text: str = "",
 ) -> np.ndarray:
     """Annotate frame with bounding boxes, labels, and FPS scaled to the frame resolution."""
     h, w = frame.shape[:2]
@@ -293,8 +585,7 @@ def draw_detections(
 
     for class_id, score, (x1, y1, x2, y2) in detections:
         name = class_names[class_id] if class_id < len(class_names) else str(class_id)
-        is_healthy = "healthy" in name.lower() or name.lower().endswith(" leaf")
-        color = (0, 200, 0) if is_healthy else (0, 60, 255)
+        color = (0, 200, 0) if is_healthy_class(name) else (0, 60, 255)
 
         cv2.rectangle(frame, (x1, y1), (x2, y2), color, box_thick)
         label = f"{name}: {score:.2f}"
@@ -320,6 +611,8 @@ def draw_detections(
 
     hud_scale = max(0.4, min(0.65 * ui_scale + 0.2, 0.7))
     hud_text = f"Inf: {inf_fps:.1f} FPS | {w}x{h}"
+    if status_text:
+        hud_text = f"{hud_text} | {status_text}"
     cv2.putText(
         frame,
         hud_text,
@@ -370,6 +663,7 @@ class AsyncYoloNCNN:
         self._latest_frame: np.ndarray | None = None
         self._detections: list[tuple[int, float, tuple[int, int, int, int]]] = []
         self._inf_fps = 0.0
+        self._seq = 0
         self._stop = threading.Event()
         self._has_frame = threading.Event()
         self._thread = threading.Thread(target=self._worker, daemon=True)
@@ -383,6 +677,10 @@ class AsyncYoloNCNN:
     def get_results(self) -> tuple[list[tuple[int, float, tuple[int, int, int, int]]], float]:
         with self._lock:
             return list(self._detections), self._inf_fps
+
+    def get_results_with_seq(self) -> tuple[list[tuple[int, float, tuple[int, int, int, int]]], float, int]:
+        with self._lock:
+            return list(self._detections), self._inf_fps, self._seq
 
     def _worker(self) -> None:
         while not self._stop.is_set():
@@ -423,6 +721,7 @@ class AsyncYoloNCNN:
             with self._lock:
                 self._detections = detections
                 self._inf_fps = fps
+                self._seq += 1
 
             if detections:
                 summary = ", ".join(
@@ -454,6 +753,61 @@ def main() -> None:
     parser.add_argument("--display-scale", type=int, default=1, help="Upscale annotated preview N times (e.g. 2 for 320x240)")
     parser.add_argument("--port", type=int, default=8080, help="MJPEG preview HTTP port (0 to disable)")
     parser.add_argument("--headless", action="store_true", help="Disable local GUI preview window")
+    parser.add_argument(
+        "--buffer-seconds",
+        type=float,
+        default=5.0,
+        help="Detection accumulation buffer duration in seconds before selecting modal disease",
+    )
+    parser.add_argument(
+        "--pause-seconds",
+        type=float,
+        default=0.5,
+        help="Wait timeout in seconds between consecutive detection buffers",
+    )
+    parser.add_argument(
+        "--backend-url",
+        type=str,
+        default=os.environ.get("GREENCARE_BACKEND_URL", "http://192.168.100.190:8000/api/v1"),
+        help="GreenCare FastAPI base URL (set empty string or --no-backend to disable uploads)",
+    )
+    parser.add_argument("--no-backend", action="store_true", help="Disable posting anomalies to backend")
+    parser.add_argument(
+        "--zone-id",
+        type=str,
+        default=os.environ.get("GREENCARE_ZONE_ID", "zone_1"),
+        help="Greenhouse zone ID reported with anomalies",
+    )
+    parser.add_argument(
+        "--plant-id",
+        type=str,
+        default=os.environ.get("GREENCARE_PLANT_ID", "pi_cam_01"),
+        help="Plant/camera ID reported with anomalies",
+    )
+    parser.add_argument(
+        "--firebase-api-key",
+        type=str,
+        default=os.environ.get("GREENCARE_FIREBASE_API_KEY", "AIzaSyDJ0-JkI88EX9wI6mAzJ9ujdFbPrPg12cY"),
+        help="Firebase Web API key used to obtain an ID token",
+    )
+    parser.add_argument(
+        "--email",
+        type=str,
+        default=os.environ.get("GREENCARE_EMAIL", "esp32@greencare.com"),
+        help="Firebase Auth / demo-login email for backend authentication",
+    )
+    parser.add_argument(
+        "--password",
+        type=str,
+        default=os.environ.get("GREENCARE_PASSWORD", "esp32greencare"),
+        help="Firebase Auth / demo-login password for backend authentication",
+    )
+    parser.add_argument(
+        "--token",
+        type=str,
+        default=os.environ.get("GREENCARE_TOKEN", ""),
+        help="Optional static Bearer token overriding email/password login",
+    )
     args = parser.parse_args()
 
     input_size, class_names = load_ncnn_metadata(args.model_dir, args.classes)
@@ -477,6 +831,32 @@ def main() -> None:
         server = start_mjpeg_server("0.0.0.0", args.port, frame_buf)
         print(f"Live video preview stream: http://<PI_IP>:{args.port}/")
 
+    reporter: AnomalyReporter | None = None
+    if not args.no_backend and args.backend_url.strip():
+        backend_client = GreenCareBackendClient(
+            backend_url=args.backend_url,
+            firebase_api_key=args.firebase_api_key,
+            email=args.email,
+            password=args.password,
+            static_token=args.token,
+        )
+        reporter = AnomalyReporter(backend_client, zone_id=args.zone_id, plant_id=args.plant_id)
+        print(
+            f"Backend reporting enabled -> {args.backend_url.rstrip('/')}/telemetry/anomalies "
+            f"(zone={args.zone_id}, plant={args.plant_id}, buffer={args.buffer_seconds:.1f}s, "
+            f"wait={args.pause_seconds:.1f}s)"
+        )
+    else:
+        print(
+            f"Backend reporting disabled (buffer={args.buffer_seconds:.1f}s, wait={args.pause_seconds:.1f}s)"
+        )
+
+    window_buf = DiseaseWindowBuffer(
+        window_seconds=args.buffer_seconds,
+        pause_seconds=args.pause_seconds,
+    )
+    last_buffered_seq = 0
+
     print(
         f"Running {args.model_dir.name} (imgsz={input_size}, {len(class_names)} classes) "
         f"on /dev/video{args.camera} ({cam_w}x{cam_h}, threads={args.threads}, gui={show_gui})"
@@ -490,10 +870,27 @@ def main() -> None:
                 time.sleep(0.05)
                 continue
 
-            detector.submit(frame)
-            detections, inf_fps = detector.get_results()
+            if not window_buf.is_waiting:
+                detector.submit(frame)
+            detections, inf_fps, det_seq = detector.get_results_with_seq()
 
-            annotated = draw_detections(frame, detections, class_names, inf_fps)
+            new_dets = detections if det_seq > last_buffered_seq else None
+            if det_seq > last_buffered_seq:
+                last_buffered_seq = det_seq
+
+            phase, remaining, winner = window_buf.step(time.monotonic(), new_dets, class_names)
+            if winner is not None:
+                disease, avg_conf, best_cnt, total_hits, n_frames = winner
+                print(
+                    f"[Window {args.buffer_seconds:.1f}s] Most frequent disease: {disease} "
+                    f"({best_cnt}/{total_hits} hits, {n_frames} frames, avg_conf={avg_conf:.2f})"
+                )
+                if reporter is not None:
+                    reporter.enqueue(disease, avg_conf, best_cnt, total_hits, n_frames)
+
+            hud_status = f"{phase} {remaining:.1f}s{window_buf.summary_suffix()}"
+            shown_dets = [] if window_buf.is_waiting else detections
+            annotated = draw_detections(frame, shown_dets, class_names, inf_fps, status_text=hud_status)
             if args.display_scale > 1:
                 annotated = cv2.resize(
                     annotated,
@@ -515,6 +912,8 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        if reporter is not None:
+            reporter.stop()
         detector.stop()
         if server is not None:
             server.shutdown()

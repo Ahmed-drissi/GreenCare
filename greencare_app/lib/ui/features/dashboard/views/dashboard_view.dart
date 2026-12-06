@@ -1014,25 +1014,30 @@ class _GreenhouseBlueprintPanelState extends State<_GreenhouseBlueprintPanel>
                       right: 14,
                       bottom: 10,
                       height: 68,
-                      child: Row(
-                        children: [
-                          for (var i = 0; i < gh.zones.length; i++) ...[
-                            if (i > 0) const SizedBox(width: 8),
-                            Expanded(
-                              child: _BlueprintBedTile(
-                                zone: gh.zones[i],
-                                selected: gh.zones[i].id == selectedZone.id,
-                                color: bandColor(gh.zones[i].band),
-                                isWatering:
-                                    gh.watering?.zoneId == gh.zones[i].id ||
-                                        gh.watering?.zoneId == 'all',
-                                onTap: () => setState(
-                                  () => _selectedZoneId = gh.zones[i].id,
+                      child: Builder(
+                        builder: (context) {
+                          final bedGap = gh.zones.length > 4 ? 5.0 : 8.0;
+                          return Row(
+                            children: [
+                              for (var i = 0; i < gh.zones.length; i++) ...[
+                                if (i > 0) SizedBox(width: bedGap),
+                                Expanded(
+                                  child: _BlueprintBedTile(
+                                    zone: gh.zones[i],
+                                    selected: gh.zones[i].id == selectedZone.id,
+                                    color: bandColor(gh.zones[i].band),
+                                    isWatering:
+                                        gh.watering?.zoneId == gh.zones[i].id ||
+                                            gh.watering?.zoneId == 'all',
+                                    onTap: () => setState(
+                                      () => _selectedZoneId = gh.zones[i].id,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ),
-                          ],
-                        ],
+                              ],
+                            ],
+                          );
+                        },
                       ),
                     ),
                   ],
@@ -1472,13 +1477,15 @@ class _BlueprintBedTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final soilLabel =
+        AppLocalizations.of(context).soilStatusLabel(zone.soilStatus);
     return Pressable(
       onTap: onTap,
       borderRadius: BorderRadius.circular(Radii.md),
       semanticLabel: zone.code,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 220),
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
         decoration: BoxDecoration(
           color: selected
               ? color.withValues(alpha: 0.16)
@@ -1489,63 +1496,99 @@ class _BlueprintBedTile extends StatelessWidget {
             width: selected ? 1.5 : 1,
           ),
         ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: color,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  zone.code,
-                  style: AppTheme.mono(
-                    size: 11,
-                    weight: FontWeight.w700,
-                    color: c.ink,
-                  ),
-                ),
-              ],
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (isWatering)
-                  Icon(PhosphorIconsFill.drop, size: 13, color: c.water)
-                else
-                  _PlantBotanicalBadge(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 58;
+            final badge = isWatering
+                ? Icon(
+                    PhosphorIconsFill.drop,
+                    size: compact ? 12 : 13,
+                    color: c.water,
+                  )
+                : _PlantBotanicalBadge(
                     species: zone.species,
                     color: color,
-                    size: 16,
+                    size: compact ? 13 : 16,
+                  );
+            final statusText = Text(
+              soilLabel,
+              maxLines: 1,
+              softWrap: false,
+              style: AppTheme.mono(
+                size: compact ? 10 : 11,
+                weight: FontWeight.w700,
+                color: color,
+              ),
+            );
+
+            return Column(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: color,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        zone.code,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: AppTheme.mono(
+                          size: compact ? 10.5 : 11,
+                          weight: FontWeight.w700,
+                          color: c.ink,
+                        ),
+                      ),
+                    ],
                   ),
-                const SizedBox(width: 4),
-                Text(
-                  AppLocalizations.of(context).soilStatusLabel(zone.soilStatus),
-                  style: AppTheme.mono(
-                    size: 11,
-                    weight: FontWeight.w700,
-                    color: color,
+                ),
+                Expanded(
+                  child: Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: compact
+                          ? Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                badge,
+                                const SizedBox(height: 1),
+                                statusText,
+                              ],
+                            )
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                badge,
+                                const SizedBox(width: 4),
+                                statusText,
+                              ],
+                            ),
+                    ),
+                  ),
+                ),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: zone.isDry ? 0.25 : 1.0,
+                    minHeight: 3,
+                    backgroundColor: c.surfaceMuted,
+                    valueColor: AlwaysStoppedAnimation<Color>(color),
                   ),
                 ),
               ],
-            ),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: zone.isDry ? 0.25 : 1.0,
-                minHeight: 3,
-                backgroundColor: c.surfaceMuted,
-                valueColor: AlwaysStoppedAnimation<Color>(color),
-              ),
-            ),
-          ],
+            );
+          },
         ),
       ),
     );
@@ -1647,11 +1690,11 @@ class _BlueprintPainter extends CustomPainter {
       canvas.drawLine(apex, rightEave, ridgePaint);
     }
 
-    // Overhead LED grow-light bar aligned over the 4 zone beds
+    // Overhead LED grow-light bar aligned over the zone beds
     const lightBarY = 58.0;
     const hMargin = 14.0;
-    const gap = 8.0;
     final bedCount = zones.isEmpty ? 4 : zones.length;
+    final gap = bedCount > 4 ? 5.0 : 8.0;
     final bedWidth =
         (size.width - hMargin * 2 - gap * (bedCount - 1)) / bedCount;
     double bedCenterX(int i) => hMargin + bedWidth * (i + 0.5) + gap * i;
@@ -1792,6 +1835,7 @@ class _BlueprintPainter extends CustomPainter {
       old.ledOn != ledOn ||
       old.pumpOn != pumpOn ||
       old.isRaining != isRaining ||
+      old.zones.length != zones.length ||
       old.selectedIndex != selectedIndex ||
       old.wateringZoneId != wateringZoneId ||
       old.phase != phase ||
