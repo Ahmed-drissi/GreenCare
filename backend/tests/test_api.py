@@ -1294,3 +1294,46 @@ def test_conversation_get_and_delete_endpoints(client):
 
     after = tc.get(f"/api/v1/assistant/conversations/{conv_id}", headers=headers)
     assert after.status_code == 404
+
+
+def test_chat_conversations_isolated_per_user(client):
+    tc, _ = client
+    settings = get_settings()
+    admin_token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    user_token = _login(tc, "exploitant@greencare.tn", "Exploitant2026!")
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+    user_headers = {"Authorization": f"Bearer {user_token}"}
+
+    # User creates a chat conversation
+    with tc.stream(
+        "POST",
+        "/api/v1/assistant/chat/stream",
+        headers=user_headers,
+        json={"message": "User private zone question", "zone_id": "zone_1"},
+    ) as resp:
+        assert resp.status_code == 200
+        user_conv_id = _parse_sse_events("".join(resp.iter_text()))[-1]["conversation_id"]
+
+    # Admin creates their own chat conversation
+    with tc.stream(
+        "POST",
+        "/api/v1/assistant/chat/stream",
+        headers=admin_headers,
+        json={"message": "Admin private zone question", "zone_id": "zone_2"},
+    ) as resp:
+        assert resp.status_code == 200
+        admin_conv_id = _parse_sse_events("".join(resp.iter_text()))[-1]["conversation_id"]
+
+    assert user_conv_id != admin_conv_id
+
+    # Admin only sees Admin chats; User only sees User chats
+    admin_list = tc.get("/api/v1/assistant/conversations", headers=admin_headers).json()["items"]
+    user_list = tc.get("/api/v1/assistant/conversations", headers=user_headers).json()["items"]
+    assert {c["id"] for c in admin_list} == {admin_conv_id}
+    assert {c["id"] for c in user_list} == {user_conv_id}
+
+    # Cross-user GET and DELETE are rejected with 404
+    assert tc.get(f"/api/v1/assistant/conversations/{user_conv_id}", headers=admin_headers).status_code == 404
+    assert tc.delete(f"/api/v1/assistant/conversations/{user_conv_id}", headers=admin_headers).status_code == 404
+    assert tc.get(f"/api/v1/assistant/conversations/{admin_conv_id}", headers=user_headers).status_code == 404
+    assert tc.delete(f"/api/v1/assistant/conversations/{admin_conv_id}", headers=user_headers).status_code == 404

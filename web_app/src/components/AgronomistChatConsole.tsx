@@ -28,13 +28,28 @@ import type {
   AssistantPhase,
   SavedConversation,
 } from "@/types/greencare";
+import { useAuth } from "@/context/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { cn, formatUnixTime } from "@/lib/utils";
 
-const ACTIVE_CONV_STORAGE_KEY = "gc_active_conversation_id";
+const ACTIVE_CONV_STORAGE_PREFIX = "gc_active_conversation_id";
+
+function activeConvStorageKey(uid?: string): string | null {
+  return uid ? `${ACTIVE_CONV_STORAGE_PREFIX}:${uid}` : null;
+}
+
+function readStoredConvId(uid?: string): string | undefined {
+  const key = activeConvStorageKey(uid);
+  if (!key) return undefined;
+  try {
+    return localStorage.getItem(key) || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 interface ConsoleMessage {
   id: string;
@@ -195,15 +210,15 @@ export const AgronomistChatConsole: React.FC<AgronomistChatConsoleProps> = ({
   zoneLabel,
 }) => {
   const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const userUid = user?.uid;
+  const convQueryKey = ["assistant-conversations", userUid ?? "anon"] as const;
+
   const [chatInput, setChatInput] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
-  const [conversationId, setConversationId] = useState<string | undefined>(() => {
-    try {
-      return localStorage.getItem(ACTIVE_CONV_STORAGE_KEY) || undefined;
-    } catch {
-      return undefined;
-    }
-  });
+  const [conversationId, setConversationId] = useState<string | undefined>(() =>
+    readStoredConvId(userUid)
+  );
   const [chatHistory, setChatHistory] = useState<ConsoleMessage[]>([]);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
@@ -213,27 +228,45 @@ export const AgronomistChatConsole: React.FC<AgronomistChatConsoleProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const restoredInitialRef = useRef(false);
+  const prevUidRef = useRef<string | undefined>(userUid);
   const msgSeqRef = useRef(0);
   const nextMsgId = () => `msg_${Date.now()}_${++msgSeqRef.current}`;
 
   const { data: savedConversations = [], isFetching: historyFetching } = useQuery({
-    queryKey: ["assistant-conversations"],
+    queryKey: convQueryKey,
     queryFn: fetchConversationsApi,
+    enabled: Boolean(userUid),
     staleTime: 30_000,
   });
 
-  // Persist active conversationId across page reloads
+  // Reset console state immediately whenever the authenticated user changes
   useEffect(() => {
+    if (prevUidRef.current === userUid) return;
+    prevUidRef.current = userUid;
+    abortControllerRef.current?.abort();
+    setChatLoading(false);
+    setChatHistory([]);
+    setSuggestions([]);
+    setSuggestionsLoading(false);
+    setHistoryOpen(false);
+    restoredInitialRef.current = false;
+    setConversationId(readStoredConvId(userUid));
+  }, [userUid]);
+
+  // Persist active conversationId per user across page reloads
+  useEffect(() => {
+    const key = activeConvStorageKey(userUid);
+    if (!key) return;
     try {
       if (conversationId) {
-        localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, conversationId);
+        localStorage.setItem(key, conversationId);
       } else {
-        localStorage.removeItem(ACTIVE_CONV_STORAGE_KEY);
+        localStorage.removeItem(key);
       }
     } catch {
       // ignore storage errors
     }
-  }, [conversationId]);
+  }, [conversationId, userUid]);
 
   const loadStarterSuggestions = async (prevSuggestions: string[] = []) => {
     setSuggestionsLoading(true);
@@ -254,7 +287,7 @@ export const AgronomistChatConsole: React.FC<AgronomistChatConsoleProps> = ({
   // Restore saved conversation on mount if active conversationId exists in backend DB;
   // otherwise load model-generated starter recommendations.
   useEffect(() => {
-    if (restoredInitialRef.current || historyFetching) return;
+    if (!userUid || restoredInitialRef.current || historyFetching) return;
     if (conversationId) {
       const found = savedConversations.find((c) => c.id === conversationId);
       if (found) {
@@ -271,7 +304,7 @@ export const AgronomistChatConsole: React.FC<AgronomistChatConsoleProps> = ({
       void loadStarterSuggestions();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedConversations, historyFetching]);
+  }, [userUid, savedConversations, historyFetching]);
 
   useEffect(() => {
     return () => {
@@ -335,7 +368,7 @@ export const AgronomistChatConsole: React.FC<AgronomistChatConsoleProps> = ({
       if (conversationId === convId) {
         handleNewConversation();
       }
-      await queryClient.invalidateQueries({ queryKey: ["assistant-conversations"] });
+      await queryClient.invalidateQueries({ queryKey: convQueryKey });
     } finally {
       setDeletingConvId(null);
     }
@@ -597,7 +630,7 @@ export const AgronomistChatConsole: React.FC<AgronomistChatConsoleProps> = ({
               setSuggestions(Array.isArray(evt.suggestions) ? evt.suggestions : []);
               setSuggestionsLoading(false);
               void queryClient.invalidateQueries({ queryKey: ["live-telemetry"] });
-              void queryClient.invalidateQueries({ queryKey: ["assistant-conversations"] });
+              void queryClient.invalidateQueries({ queryKey: convQueryKey });
               break;
             }
           }
