@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterator
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -106,6 +106,36 @@ def list_user_conversations(
             for conv in convs
         ],
     }
+
+
+@router.get("/conversations/{conv_id}")
+def get_user_conversation(
+    conv_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+    store: DataStore = Depends(get_datastore),
+) -> dict[str, Any]:
+    """Fetch a single saved chat conversation for the authenticated user."""
+    conv = store.get_conversation(conv_id, user.uid)
+    if not conv:
+        raise HTTPException(status_code=404, detail=f"Conversation '{conv_id}' not found")
+    return {
+        key: value
+        for key, value in conv.items()
+        if key not in {"context_summary", "suggestion_history"}
+    }
+
+
+@router.delete("/conversations/{conv_id}")
+def delete_user_conversation(
+    conv_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+    store: DataStore = Depends(get_datastore),
+) -> dict[str, Any]:
+    """Delete a saved chat conversation for the authenticated user."""
+    deleted = store.delete_conversation(conv_id, user.uid)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Conversation '{conv_id}' not found")
+    return {"deleted": True, "id": conv_id}
 
 
 @router.post("/treatment-plan")

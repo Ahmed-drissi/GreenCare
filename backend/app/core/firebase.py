@@ -1500,7 +1500,7 @@ class DataStore:
             } | _chat_metadata(conversation, suggestions, context_summary, previously_shown)
 
         new_conversation = {"id": conv_id, "user_id": user_id, "messages": []}
-        if self._firebase_ready and self._history:
+        if self._history:
             existing = self._history.get_conversation_raw(conv_id)
             updated = updated_turn(existing if existing is not None else new_conversation)
             self._history.upsert_conversation(conv_id, user_id, now, updated)
@@ -1520,7 +1520,7 @@ class DataStore:
         context_summary: dict[str, Any] | None = None,
         previously_shown: list[str] | None = None,
     ) -> None:
-        if self._firebase_ready and self._history:
+        if self._history:
             doc = self._history.get_conversation(conv_id, user_id)
             if doc:
                 doc.update(_chat_metadata(doc, suggestions, context_summary, previously_shown))
@@ -1534,7 +1534,7 @@ class DataStore:
             self._persist_local()
 
     def get_conversation(self, conv_id: str, user_id: str) -> dict[str, Any] | None:
-        if self._firebase_ready and self._history:
+        if self._history:
             return self._history.get_conversation(conv_id, user_id)
         with self._lock:
             conv = self._state.get("firestore", {}).get("chat_conversations", {}).get(conv_id)
@@ -1543,11 +1543,23 @@ class DataStore:
             return copy.deepcopy(conv)
 
     def list_conversations(self, user_id: str) -> list[dict[str, Any]]:
-        if self._firebase_ready and self._history:
+        if self._history:
             return self._history.list_conversations(user_id)
         with self._lock:
             convs = [c for c in self._state.get("firestore", {}).get("chat_conversations", {}).values() if c.get("user_id") == user_id]
             return sorted(copy.deepcopy(convs), key=lambda c: c.get("timestamp", 0), reverse=True)
+
+    def delete_conversation(self, conv_id: str, user_id: str) -> bool:
+        if self._history:
+            return self._history.delete_conversation(conv_id, user_id)
+        with self._lock:
+            convs = self._state.get("firestore", {}).get("chat_conversations", {})
+            conv = convs.get(conv_id)
+            if not conv or conv.get("user_id") != user_id:
+                return False
+            del convs[conv_id]
+            self._persist_local()
+            return True
 
 
 _datastore_instance: DataStore | None = None

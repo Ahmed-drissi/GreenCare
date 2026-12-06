@@ -3,14 +3,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { onValue, ref } from "firebase/database";
 import {
   AlertTriangle,
-  Bot,
   CloudRain,
   Droplet,
   Fan,
   Flame,
   Lightbulb,
   PanelTopOpen,
-  Send,
   Sun,
 } from "lucide-react";
 import { isFirebaseConfigured, rtdb } from "@/firebase/config";
@@ -19,15 +17,13 @@ import {
   DEMO_TOKEN_STORAGE_KEY,
   fetchLiveSnapshotApi,
   getApiErrorMessage,
-  sendAssistantChatApi,
   updateActuatorApi,
 } from "@/services/api";
-import type { ChatResponse, LiveSnapshot, LiveTelemetryReading, ZoneActuators, ZoneMeta } from "@/types/greencare";
+import type { LiveSnapshot, LiveTelemetryReading, ZoneActuators, ZoneMeta } from "@/types/greencare";
+import { AgronomistChatConsole } from "@/components/AgronomistChatConsole";
 import { LiveGauges } from "@/components/LiveGauges";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { cn, formatUnixTime } from "@/lib/utils";
@@ -197,14 +193,6 @@ export const Supervision: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [updatingKey, setUpdatingKey] = useState<string | null>(null);
 
-  // Agronomist assistant state
-  const [chatInput, setChatInput] = useState("");
-  const [chatLoading, setChatLoading] = useState(false);
-  const [conversationId, setConversationId] = useState<string | undefined>(undefined);
-  const [chatHistory, setChatHistory] = useState<
-    Array<{ sender: "USER" | "ASSISTANT"; text: string; toolInfo?: string }>
-  >([]);
-
   const { data: initialData, isLoading, error } = useQuery({
     queryKey: ["live-telemetry"],
     queryFn: fetchLiveSnapshotApi,
@@ -306,42 +294,6 @@ export const Supervision: React.FC = () => {
       setActionError(getApiErrorMessage(err));
     } finally {
       setUpdatingKey(null);
-    }
-  };
-
-  const handleSendChat = async (promptText?: string) => {
-    const text = (promptText ?? chatInput).trim();
-    if (!text || chatLoading) return;
-    setChatInput("");
-    setChatHistory((prev) => [...prev, { sender: "USER", text }]);
-    setChatLoading(true);
-    try {
-      const res: ChatResponse = await sendAssistantChatApi({
-        message: text,
-        zone_id: selectedZone,
-        conversation_id: conversationId,
-      });
-      setConversationId(res.conversation_id);
-      const executedTools = res.tool_calls
-        .filter((t) => t.executed)
-        .map((t) => `${t.tool || "actuator"}(${t.zone_id || selectedZone})`)
-        .join(", ");
-      setChatHistory((prev) => [
-        ...prev,
-        {
-          sender: "ASSISTANT",
-          text: res.reply,
-          toolInfo: executedTools ? `Executed: ${executedTools}` : undefined,
-        },
-      ]);
-      await queryClient.invalidateQueries({ queryKey: ["live-telemetry"] });
-    } catch (err) {
-      setChatHistory((prev) => [
-        ...prev,
-        { sender: "ASSISTANT", text: `Error: ${getApiErrorMessage(err)}` },
-      ]);
-    } finally {
-      setChatLoading(false);
     }
   };
 
@@ -689,84 +641,10 @@ export const Supervision: React.FC = () => {
         </Card>
 
         {/* Agronomist AI Console */}
-        <Card className="flex flex-col lg:col-span-5">
-          <CardHeader>
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Bot className="h-5 w-5 text-accent" />
-                <CardTitle>AI Agronomist Console</CardTitle>
-              </div>
-              <Badge variant="default">Tool Calling</Badge>
-            </div>
-            <CardDescription>
-              Ask about {activeZoneMeta?.name || selectedZone} or instruct the agent to trigger irrigation.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-1 flex-col justify-between space-y-3">
-            <div className="flex flex-wrap gap-1.5">
-              {[
-                "Quel est l'état de la zone ?",
-                "Arrose cette zone pendant 25s",
-                "Turn on ventilation",
-              ].map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  onClick={() => handleSendChat(chip)}
-                  className="rounded-full border border-hairline bg-canvas px-2.5 py-1 text-xs text-inkMuted transition-colors hover:border-accent hover:text-accent"
-                >
-                  {chip}
-                </button>
-              ))}
-            </div>
-
-            <div className="h-64 space-y-2.5 overflow-y-auto rounded-xl border border-hairline bg-canvas p-3">
-              {chatHistory.length === 0 ? (
-                <div className="flex h-full items-center justify-center text-center text-xs text-inkMuted">
-                  Messages include live RTDB telemetry for {selectedZone}. Try asking the agronomist to
-                  irrigate or inspect moisture!
-                </div>
-              ) : (
-                chatHistory.map((msg, i) => (
-                  <div
-                    key={i}
-                    className={cn(
-                      "max-w-[90%] rounded-xl px-3 py-2 text-xs leading-relaxed whitespace-pre-line",
-                      msg.sender === "USER"
-                        ? "ml-auto bg-accent text-onAccent"
-                        : "mr-auto border border-hairline bg-surface text-ink"
-                    )}
-                  >
-                    <div>{msg.text}</div>
-                    {msg.toolInfo && (
-                      <div className="mt-1.5 inline-block rounded bg-accentSoft px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">
-                        {msg.toolInfo}
-                      </div>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleSendChat();
-              }}
-              className="flex gap-2"
-            >
-              <Input
-                placeholder={`Ask Agronomist about ${selectedZone}...`}
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                disabled={chatLoading}
-              />
-              <Button type="submit" disabled={chatLoading || !chatInput.trim()} aria-label="Send message">
-                <Send className="h-4 w-4" />
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+        <AgronomistChatConsole
+          selectedZone={selectedZone}
+          zoneLabel={activeZoneMeta?.name}
+        />
       </div>
     </div>
   );

@@ -1259,3 +1259,38 @@ def test_plant_profiles_from_hf_and_zone_management(client):
     )
     assert gen_resp.status_code == 200
     assert gen_resp.json()["items"][0]["name"] == "Spinach"
+
+
+def test_conversation_get_and_delete_endpoints(client):
+    tc, _ = client
+    settings = get_settings()
+    token = _login(tc, settings.DEMO_ADMIN_EMAIL, settings.DEMO_ADMIN_PASSWORD)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Stream a turn to create and persist a conversation
+    with tc.stream(
+        "POST",
+        "/api/v1/assistant/chat/stream",
+        headers=headers,
+        json={"message": "What is the status of zone 1?", "zone_id": "zone_1"},
+    ) as resp:
+        assert resp.status_code == 200
+        raw = "".join(resp.iter_text())
+
+    events = _parse_sse_events(raw)
+    done = events[-1]
+    assert done["type"] == "done"
+    conv_id = done["conversation_id"]
+    assert isinstance(done["suggestions"], list) and len(done["suggestions"]) > 0
+
+    fetched = tc.get(f"/api/v1/assistant/conversations/{conv_id}", headers=headers)
+    assert fetched.status_code == 200
+    assert fetched.json()["id"] == conv_id
+    assert len(fetched.json()["messages"]) == 2
+
+    deleted = tc.delete(f"/api/v1/assistant/conversations/{conv_id}", headers=headers)
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+
+    after = tc.get(f"/api/v1/assistant/conversations/{conv_id}", headers=headers)
+    assert after.status_code == 404

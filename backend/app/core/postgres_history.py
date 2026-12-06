@@ -169,6 +169,14 @@ class PostgresHistory:
             ).fetchall()
         return [payload for (payload,) in rows]
 
+    def delete_conversation(self, conv_id: str, user_id: str) -> bool:
+        with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
+            cur = connection.execute(
+                "DELETE FROM chat_conversations WHERE id = %s AND user_id = %s",
+                (conv_id, user_id),
+            )
+            return cur.rowcount > 0
+
     def list_plant_profiles(self) -> list[dict[str, Any]]:
         with psycopg.connect(self.conninfo, connect_timeout=5) as connection:
             rows = connection.execute(

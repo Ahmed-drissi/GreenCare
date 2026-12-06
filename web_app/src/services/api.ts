@@ -5,10 +5,12 @@ import type {
   ActiveAnomaly,
   AnomalyLog,
   ChatResponse,
+  ChatStreamEvent,
   GreenCareUser,
   LiveSnapshot,
   MlMetricsResponse,
   PlantProfile,
+  SavedConversation,
   TelemetryHistoryRecord,
   WaterPredictionResponse,
 } from "@/types/greencare";
@@ -28,22 +30,22 @@ export function setAuthToken(token: string | null) {
   activeAuthToken = token;
 }
 
-apiClient.interceptors.request.use(async (config) => {
-  let tokenToUse: string | null = null;
-
+export async function getCurrentAuthToken(): Promise<string | null> {
   if (isFirebaseConfigured && auth) {
     if (auth.currentUser) {
       try {
-        tokenToUse = await auth.currentUser.getIdToken();
+        return await auth.currentUser.getIdToken();
       } catch {
-        tokenToUse = activeAuthToken;
+        return activeAuthToken;
       }
-    } else {
-      tokenToUse = activeAuthToken;
     }
-  } else {
-    tokenToUse = activeAuthToken || localStorage.getItem(DEMO_TOKEN_STORAGE_KEY);
+    return activeAuthToken;
   }
+  return activeAuthToken || localStorage.getItem(DEMO_TOKEN_STORAGE_KEY);
+}
+
+apiClient.interceptors.request.use(async (config) => {
+  const tokenToUse = await getCurrentAuthToken();
 
   if (tokenToUse) {
     config.headers.Authorization = `Bearer ${tokenToUse}`;
@@ -157,8 +159,137 @@ export async function sendAssistantChatApi(payload: {
   message: string;
   zone_id: string;
   conversation_id?: string;
+  previous_suggestions?: string[];
 }) {
-  const { data } = await apiClient.post<ChatResponse>("/assistant/chat", payload);
+  const { data } = await apiClient.post<ChatResponse>("/assistant/chat", payload, {
+    timeout: 90000,
+  });
+  return data;
+}
+
+export async function streamAssistantChatApi(
+  payload: {
+    message: string;
+    zone_id: string;
+    conversation_id?: string;
+    previous_suggestions?: string[];
+  },
+  onEvent: (event: ChatStreamEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const token = await getCurrentAuthToken();
+  const base = API_BASE_URL.replace(/\/+$/, "");
+  const res = await fetch(`${base}/assistant/chat/stream`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json; charset=UTF-8",
+      Accept: "text/event-stream",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const text = await res.text();
+      if (text) {
+        try {
+          const parsed = JSON.parse(text);
+          detail = parsed?.detail ? String(parsed.detail) : text;
+        } catch {
+          detail = text;
+        }
+      }
+    } catch {
+      // ignore read failure
+    }
+    throw new Error(detail);
+  }
+
+  if (!res.body) {
+    throw new Error("Streaming response body is unavailable.");
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+
+  const processLine = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line.startsWith("data:")) return;
+    const rawData = line.slice(5).trim();
+    if (!rawData || rawData === "[DONE]") return;
+    try {
+      const parsed = JSON.parse(rawData) as ChatStreamEvent;
+      if (parsed && typeof parsed === "object" && "type" in parsed) {
+        onEvent(parsed);
+      }
+    } catch {
+      // ignore malformed SSE chunk
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      processLine(line);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    for (const line of buffer.split(/\r?\n/)) {
+      processLine(line);
+    }
+  }
+}
+
+export async function fetchAssistantSuggestionsApi(payload: {
+  conversation_id?: string;
+  language?: string;
+  messages?: Array<{ role: string; content: string }>;
+  previous_suggestions?: string[];
+}) {
+  const { data } = await apiClient.post<{
+    conversation_id?: string | null;
+    suggestions: string[];
+  }>(
+    "/assistant/suggestions",
+    {
+      conversation_id: payload.conversation_id,
+      language: payload.language ?? "en",
+      messages: payload.messages ?? [],
+      previous_suggestions: payload.previous_suggestions ?? [],
+    },
+    { timeout: 60000 }
+  );
+  return data;
+}
+
+export async function fetchConversationsApi() {
+  const { data } = await apiClient.get<{
+    count: number;
+    items: SavedConversation[];
+  }>("/assistant/conversations");
+  return data.items;
+}
+
+export async function fetchConversationByIdApi(conversationId: string) {
+  const { data } = await apiClient.get<SavedConversation>(
+    `/assistant/conversations/${encodeURIComponent(conversationId)}`
+  );
+  return data;
+}
+
+export async function deleteConversationApi(conversationId: string) {
+  const { data } = await apiClient.delete<{ deleted: boolean; id: string }>(
+    `/assistant/conversations/${encodeURIComponent(conversationId)}`
+  );
   return data;
 }
 
