@@ -1,0 +1,58 @@
+services:
+  db:
+    image: postgres:18-alpine3.23
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-greencare}
+      POSTGRES_USER: ${POSTGRES_USER:-greencare}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    image: ${BACKEND_IMAGE:-greencare-backend:local}
+    build: ./backend
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      PGHOST: db
+      PGDATABASE: ${POSTGRES_DB:-greencare}
+      PGUSER: ${POSTGRES_USER:-greencare}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      LOCAL_STORE_PATH: /app/data/local_store.json
+    depends_on:
+      db:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - simulator_data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+
+  web:
+    image: ${WEB_IMAGE:-greencare-web:local}
+    build: ./web_app
+    env_file:
+      - path: ./web_app/.env
+        required: false
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-5173}:8080"
+
+volumes:
+  postgres_data:
+  simulator_data:

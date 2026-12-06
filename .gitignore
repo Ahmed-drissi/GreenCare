@@ -1,0 +1,51 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+!.env.*.example
+/compose.override.yml
+serviceAccountKey.json
+*-firebase-adminsdk-*.json
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Editor, tooling, and OS state
+.idea/
+.DS_Store
+/.agents
+/.aws
+/.code-review-graph/
+/.codex
+/.junie/
+/.git-sha1-backup/
+
+# Python environments and generated files
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.cache/
+
+# Local telemetry export and Android build output
+/greencare_zone_1_telemetry.csv
+/greencare_app/android/build/
+
+# Regenerable model exports and duplicate deployment assets
+# Recreate the default camera model with export_hf_ncnn.py --imgsz 192 --half.
+/plant anomaly detection model/PlantDiseaseDetection.pt
+/plant anomaly detection model/PlantDiseaseDetection_ncnn_model/
+/plant anomaly detection model/best.onnx
+/plant anomaly detection model/mobilenetv2_ncnn_model/*.pnnx.*
+/plant anomaly detection model/mobilenetv2_ncnn_model/*_pnnx.py
+/plant anomaly detection model/mobilenetv2_ncnn_model/mobilenetv2_plant.pt
+/plant anomaly detection model/mobilenetv2_ncnn_model/mobilenetv2_plant.pth
+/plant anomaly detection model/plant_anomaly_deployment_bundle.zip
+/plant anomaly detection model/plant_detector_int8.tflite

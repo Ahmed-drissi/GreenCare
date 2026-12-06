@@ -1,0 +1,962 @@
+"""Dual-mode Firebase Admin SDK + Local Simulator DataStore facade."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import hmac
+import json
+import logging
+import math
+import os
+import random
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from app.core.config import Settings, get_settings
+from app.core.postgres_history import PostgresHistory
+
+logger = logging.getLogger(__name__)
+
+try:
+    import firebase_admin
+    from firebase_admin import auth as fb_auth
+    from firebase_admin import credentials as fb_credentials
+    from firebase_admin import db as fb_rtdb
+    from firebase_admin import firestore as fb_firestore
+    from google.cloud.firestore_v1.base_query import FieldFilter
+except Exception:  # pragma: no cover - optional runtime safeguard
+    firebase_admin = None
+    fb_auth = None
+    fb_credentials = None
+    fb_rtdb = None
+    fb_firestore = None
+    FieldFilter = None
+
+
+def _hash_password(password: str, salt: str | None = None) -> str:
+    salt_val = salt or uuid.uuid4().hex[:16]
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_val.encode("utf-8"), 120000).hex()
+    return f"{salt_val}${digest}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Verify a plaintext password against a salted PBKDF2-SHA256 hash."""
+    if "$" not in stored_hash:
+        return False
+    salt_val, _ = stored_hash.split("$", 1)
+    expected = _hash_password(password, salt=salt_val)
+    return hmac.compare_digest(expected, stored_hash)
+
+
+def _to_unix_timestamp(value: Any) -> int:
+    """Normalize int/float/Firestore Timestamp objects to Unix epoch seconds."""
+    if isinstance(value, (int, float)):
+        return int(value)
+    if hasattr(value, "timestamp"):
+        return int(value.timestamp())
+    return 0
+
+
+def _strip_secret_fields(user_doc: dict[str, Any]) -> dict[str, Any]:
+    clean = dict(user_doc)
+    clean.pop("password_hash", None)
+    if "created_at" in clean:
+        clean["created_at"] = _to_unix_timestamp(clean["created_at"])
+    return clean
+
+
+def _chat_metadata(
+    conversation: dict[str, Any],
+    suggestions: list[str] | None,
+    context_summary: dict[str, Any] | None,
+    previously_shown: list[str] | None,
+) -> dict[str, Any]:
+    update: dict[str, Any] = {}
+    if suggestions is not None:
+        seen = [
+            *conversation.get("suggestion_history", []),
+            *conversation.get("suggestions", []),
+            *(item[:80] for item in (previously_shown or [])),
+            *suggestions,
+        ]
+        update["suggestions"] = list(suggestions)
+        update["suggestion_history"] = list(dict.fromkeys(seen))
+    if context_summary and context_summary["covered_messages"] > (
+        conversation.get("context_summary") or {}
+    ).get("covered_messages", 0):
+        update["context_summary"] = context_summary
+    return update
+
+
+def _build_seed_state(settings: Settings) -> dict[str, Any]:
+    now = int(time.time())
+    zones = {
+        "zone_1": {
+            "id": "zone_1",
+            "name": "Zone A — Tomates",
+            "location": "Serre Chott Mariem • Travée Nord",
+            "species": "Tomate (Solanum lycopersicum)",
+            "growth_stage": "ADULT",
+            "plant_count": 12,
+            "created_at": now - 86400 * 30,
+        },
+        "zone_2": {
+            "id": "zone_2",
+            "name": "Zone B — Basilic",
+            "location": "Serre Chott Mariem • Travée Est",
+            "species": "Basilic (Ocimum basilicum)",
+            "growth_stage": "CHILD",
+            "plant_count": 18,
+            "created_at": now - 86400 * 14,
+        },
+        "zone_3": {
+            "id": "zone_3",
+            "name": "Zone C — Laitue",
+            "location": "Serre Chott Mariem • Travée Ouest",
+            "species": "Laitue (Lactuca sativa)",
+            "growth_stage": "CHILD",
+            "plant_count": 24,
+            "created_at": now - 86400 * 12,
+        },
+        "zone_4": {
+            "id": "zone_4",
+            "name": "Zone D — Fraises",
+            "location": "Serre Chott Mariem • Travée Sud",
+            "species": "Fraise (Fragaria × ananassa)",
+            "growth_stage": "ADULT",
+            "plant_count": 9,
+            "created_at": now - 86400 * 45,
+        },
+    }
+
+    plants = {
+        "plant_01": {
+            "id": "plant_01",
+            "zone_id": "zone_1",
+            "name": "Tomate Coeur de Boeuf #1",
+            "species": "Tomato",
+            "growth_stage": "ADULT",
+            "planted_at": now - 86400 * 30,
+        },
+        "plant_04": {
+            "id": "plant_04",
+            "zone_id": "zone_1",
+            "name": "Tomate Roma #4",
+            "species": "Tomato",
+            "growth_stage": "ADULT",
+            "planted_at": now - 86400 * 28,
+        },
+        "plant_09": {
+            "id": "plant_09",
+            "zone_id": "zone_1",
+            "name": "Tomate Cerise #9",
+            "species": "Tomato",
+            "growth_stage": "ADULT",
+            "planted_at": now - 86400 * 25,
+        },
+        "plant_15": {
+            "id": "plant_15",
+            "zone_id": "zone_2",
+            "name": "Basilic Genovese #3",
+            "species": "Basil",
+            "growth_stage": "CHILD",
+            "planted_at": now - 86400 * 14,
+        },
+        "plant_21": {
+            "id": "plant_21",
+            "zone_id": "zone_3",
+            "name": "Laitue Batavia #7",
+            "species": "Lettuce",
+            "growth_stage": "CHILD",
+            "planted_at": now - 86400 * 12,
+        },
+        "plant_30": {
+            "id": "plant_30",
+            "zone_id": "zone_4",
+            "name": "Fraise Gariguette #2",
+            "species": "Strawberry",
+            "growth_stage": "ADULT",
+            "planted_at": now - 86400 * 45,
+        },
+    }
+
+    live_telemetry = {
+        "zone_1": {
+            "soil_moisture": 45.2,
+            "temperature": 24.8,
+            "air_humidity": 62.0,
+            "luminosity": 4500.0,
+            "water_tank_level": 82.5,
+            "co_level": 15.0,
+            "rain": False,
+            "last_updated": now,
+        },
+        "zone_2": {
+            "soil_moisture": 33.4,
+            "temperature": 25.4,
+            "air_humidity": 59.5,
+            "luminosity": 5100.0,
+            "water_tank_level": 82.5,
+            "co_level": 16.0,
+            "rain": False,
+            "last_updated": now,
+        },
+        "zone_3": {
+            "soil_moisture": 65.8,
+            "temperature": 23.2,
+            "air_humidity": 67.0,
+            "luminosity": 3950.0,
+            "water_tank_level": 82.5,
+            "co_level": 14.0,
+            "rain": False,
+            "last_updated": now,
+        },
+        "zone_4": {
+            "soil_moisture": 51.0,
+            "temperature": 24.1,
+            "air_humidity": 63.8,
+            "luminosity": 4800.0,
+            "water_tank_level": 82.5,
+            "co_level": 15.5,
+            "rain": False,
+            "last_updated": now,
+        },
+    }
+
+    actuators = {
+        "zone_1": {
+            "pump": {"state": False, "auto_cutoff_sec": 30, "is_auto": True, "is_emergency": False},
+            "roof_hatch": {"state": False, "is_auto": True, "rain_watering": False},
+            "ventilation": {"state": False, "is_auto": True},
+            "led_lights": {"state": False, "mode": "AUTO_14H", "is_auto": True},
+        },
+        "zone_2": {
+            "pump": {"state": False, "auto_cutoff_sec": 30, "is_auto": True, "is_emergency": False},
+            "roof_hatch": {"state": False, "is_auto": True, "rain_watering": False},
+            "ventilation": {"state": False, "is_auto": True},
+            "led_lights": {"state": True, "mode": "AUTO_16H", "is_auto": True},
+        },
+        "zone_3": {
+            "pump": {"state": False, "auto_cutoff_sec": 30, "is_auto": True, "is_emergency": False},
+            "roof_hatch": {"state": False, "is_auto": True, "rain_watering": False},
+            "ventilation": {"state": False, "is_auto": True},
+            "led_lights": {"state": True, "mode": "AUTO_16H", "is_auto": True},
+        },
+        "zone_4": {
+            "pump": {"state": False, "auto_cutoff_sec": 30, "is_auto": True, "is_emergency": False},
+            "roof_hatch": {"state": False, "is_auto": True, "rain_watering": False},
+            "ventilation": {"state": False, "is_auto": True},
+            "led_lights": {"state": False, "mode": "AUTO_14H", "is_auto": True},
+        },
+    }
+
+    active_anomalies = {
+        "alert_101": {
+            "zone_id": "zone_1",
+            "plant_id": "plant_04",
+            "anomaly_type": "Tomato_blight_leaf (Mildiou)",
+            "confidence": 0.94,
+            "timestamp": now - 1400,
+            "acknowledged": False,
+        },
+        "alert_102": {
+            "zone_id": "zone_1",
+            "plant_id": "plant_09",
+            "anomaly_type": "Tomato_Brown_Spots",
+            "confidence": 0.87,
+            "timestamp": now - 4200,
+            "acknowledged": False,
+        },
+    }
+
+    users = {
+        "uid_admin_01": {
+            "uid": "uid_admin_01",
+            "email": settings.DEMO_ADMIN_EMAIL,
+            "name": "Amira Ben Salah",
+            "role": "admin",
+            "status": "active",
+            "created_at": now - 86400 * 60,
+            "password_hash": _hash_password(settings.DEMO_ADMIN_PASSWORD),
+        },
+        "uid_user_01": {
+            "uid": "uid_user_01",
+            "email": "exploitant@greencare.tn",
+            "name": "Youssef Trabelsi",
+            "role": "user",
+            "status": "active",
+            "created_at": now - 86400 * 25,
+            "password_hash": _hash_password("Exploitant2026!"),
+        },
+        "uid_user_02": {
+            "uid": "uid_user_02",
+            "email": "technicien@greencare.tn",
+            "name": "Sami Gharbi",
+            "role": "user",
+            "status": "suspended",
+            "created_at": now - 86400 * 10,
+            "password_hash": _hash_password("Tech2026!"),
+        },
+    }
+
+    rng = random.Random(42)
+    telemetry_history: list[dict[str, Any]] = []
+    # Seed 48 hours of 15-minute historical records across all 4 zones (192 pts/zone)
+    steps = 48 * 4
+    zone_baselines = {
+        "zone_1": (50.0, 24.5, 62.0, 5200.0),
+        "zone_2": (40.0, 25.2, 58.0, 5600.0),
+        "zone_3": (64.0, 23.0, 68.0, 4400.0),
+        "zone_4": (53.0, 24.0, 64.0, 5000.0),
+    }
+    for step in range(steps, 0, -1):
+        ts = now - step * 900
+        hour_of_day = ((ts % 86400) / 3600.0)
+        diurnal = math.sin((hour_of_day - 6.0) / 24.0 * 2 * math.pi)
+        sun_factor = max(0.0, math.sin((hour_of_day - 6.0) / 12.0 * math.pi)) if 6 <= hour_of_day <= 18 else 0.0
+        for z_idx, (zid, (m_base, t_base, h_base, lux_peak)) in enumerate(zone_baselines.items()):
+            moisture = max(25.0, min(80.0, m_base - (step % 16) * 0.45 + rng.uniform(-1.1, 1.1)))
+            temp = max(18.0, min(34.0, t_base + diurnal * 4.2 + rng.uniform(-0.4, 0.4)))
+            humidity = max(40.0, min(85.0, h_base - diurnal * 8.0 + rng.uniform(-1.5, 1.5)))
+            luminosity = max(200.0, min(12000.0, 250.0 + sun_factor * lux_peak + rng.uniform(-120, 120)))
+            tank_level = max(45.0, min(98.0, 88.0 - (steps - step) * 0.03 + z_idx * 0.2))
+            co_level = max(10.0, min(40.0, 15.0 + rng.uniform(-2.0, 3.0)))
+            telemetry_history.append(
+                {
+                    "id": f"hist_{zid}_{ts}",
+                    "zone_id": zid,
+                    "timestamp": ts,
+                    "soil_moisture": round(moisture, 2),
+                    "temperature": round(temp, 2),
+                    "air_humidity": round(humidity, 2),
+                    "luminosity": round(luminosity, 1),
+                    "water_tank_level": round(tank_level, 2),
+                    "co_level": round(co_level, 1),
+                    "rain": False,
+                }
+            )
+
+    anomaly_logs = [
+        {
+            "id": "log_901",
+            "zone_id": "zone_1",
+            "plant_id": "plant_04",
+            "anomaly_type": "Tomato_blight_leaf (Mildiou)",
+            "confidence": 0.94,
+            "timestamp": now - 1400,
+            "user_action_taken": "PENDING_REVIEW",
+        },
+        {
+            "id": "log_902",
+            "zone_id": "zone_1",
+            "plant_id": "plant_09",
+            "anomaly_type": "Tomato_Brown_Spots",
+            "confidence": 0.87,
+            "timestamp": now - 4200,
+            "user_action_taken": "PENDING_REVIEW",
+        },
+        {
+            "id": "log_900",
+            "zone_id": "zone_2",
+            "plant_id": "plant_15",
+            "anomaly_type": "Corn_Mildew",
+            "confidence": 0.81,
+            "timestamp": now - 86400,
+            "user_action_taken": "VENTILATION_INCREASED_AND_PRUNED",
+        },
+    ]
+
+    return {
+        "rtdb": {
+            "live_telemetry": live_telemetry,
+            "actuators": actuators,
+            "alerts": {"active_anomalies": active_anomalies},
+        },
+        "firestore": {
+            "users": users,
+            "zones": zones,
+            "plants": plants,
+            "telemetry_history": telemetry_history,
+            "anomaly_logs": anomaly_logs,
+            "chat_conversations": {},
+        },
+    }
+
+
+class DataStore:
+    """Unified persistence layer supporting Firebase Admin SDK and local simulator store."""
+
+    def __init__(self, settings: Settings | None = None, local_store_path: Path | None = None) -> None:
+        self.settings = settings or get_settings()
+        self._lock = threading.RLock()
+        self._local_path = local_store_path or Path(self.settings.LOCAL_STORE_PATH)
+        self._firebase_ready = False
+        self._fs_client: Any = None
+        self._state: dict[str, Any] = {}
+        conninfo = self.settings.history_conninfo
+        self._history = PostgresHistory(conninfo) if conninfo else None
+        if self._history:
+            self._history.initialize()
+
+        if self.settings.firebase_enabled:
+            self._init_firebase()
+            if self._history is None and self._firebase_ready:
+                self._load_or_seed_local()
+        else:
+            self._load_or_seed_local()
+
+    @property
+    def mode(self) -> str:
+        return "firebase" if self._firebase_ready else "local_simulator"
+
+    @property
+    def history_storage(self) -> str:
+        return "postgresql" if self._history else "local_json"
+
+    def _init_firebase(self) -> None:
+        if firebase_admin is None:  # pragma: no cover
+            raise RuntimeError("firebase-admin package is not installed")
+        if not firebase_admin._apps:
+            cred_path = self.settings.resolved_firebase_credentials_path
+            if not cred_path:
+                raise RuntimeError(f"Firebase credentials file not found: {self.settings.FIREBASE_CREDENTIALS_PATH}")
+            cred = fb_credentials.Certificate(str(cred_path))
+            firebase_admin.initialize_app(
+                cred,
+                {"databaseURL": self.settings.FIREBASE_DATABASE_URL},
+            )
+        try:
+            self._fs_client = fb_firestore.client()
+            self._firebase_ready = True
+            self._ensure_firebase_seeded()
+        except Exception as exc:
+            logger.warning(
+                "Firebase data store unavailable (%s); falling back to local store %s",
+                exc,
+                self._local_path,
+            )
+            self._firebase_ready = False
+            self._fs_client = None
+            self._load_or_seed_local()
+
+    def _ensure_firebase_seeded(self) -> None:
+        """Populate baseline zones/actuators in RTDB and Firestore if empty."""
+        seed = _build_seed_state(self.settings)
+        rtdb_root = fb_rtdb.reference("/")
+        if rtdb_root.child("live_telemetry").get() is None:
+            rtdb_root.set(seed["rtdb"])
+        zones_col = self._fs_client.collection("zones")
+        if not list(zones_col.limit(1).stream()):
+            for zid, zdoc in seed["firestore"]["zones"].items():
+                zones_col.document(zid).set(zdoc)
+
+    def _load_or_seed_local(self) -> None:
+        with self._lock:
+            if self._local_path.is_file():
+                try:
+                    raw = json.loads(self._local_path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict) and "rtdb" in raw and "firestore" in raw:
+                        self._state = raw
+                        return
+                except Exception:
+                    pass
+            self._state = _build_seed_state(self.settings)
+            self._persist_local()
+
+    def _persist_local(self) -> None:
+        self._local_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self._local_path.with_suffix(".tmp")
+        tmp_path.write_text(json.dumps(self._state, indent=2), encoding="utf-8")
+        os.replace(tmp_path, self._local_path)
+
+    def reset_local_state(self) -> None:
+        """Reset local simulator state to deterministic seed values (useful for tests)."""
+        with self._lock:
+            self._state = _build_seed_state(self.settings)
+            self._persist_local()
+
+    # ------------------------------------------------------------------ RTDB
+
+    def get_live_telemetry(self, zone_id: str | None = None) -> dict[str, Any]:
+        if self._firebase_ready:
+            path = f"live_telemetry/{zone_id}" if zone_id else "live_telemetry"
+            return fb_rtdb.reference(path).get() or {}
+        with self._lock:
+            data = self._state["rtdb"]["live_telemetry"]
+            if zone_id:
+                return copy.deepcopy(data.get(zone_id, {}))
+            return copy.deepcopy(data)
+
+    def set_live_telemetry(self, zone_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._firebase_ready:
+            fb_rtdb.reference(f"live_telemetry/{zone_id}").set(payload)
+            return copy.deepcopy(payload)
+        with self._lock:
+            self._state["rtdb"]["live_telemetry"][zone_id] = copy.deepcopy(payload)
+            self._persist_local()
+            return copy.deepcopy(payload)
+
+    def get_actuators(self, zone_id: str | None = None) -> dict[str, Any]:
+        if self._firebase_ready:
+            path = f"actuators/{zone_id}" if zone_id else "actuators"
+            return fb_rtdb.reference(path).get() or {}
+        with self._lock:
+            data = self._state["rtdb"]["actuators"]
+            if zone_id:
+                return copy.deepcopy(data.get(zone_id, {}))
+            return copy.deepcopy(data)
+
+    def update_actuator(self, zone_id: str, actuator_name: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._firebase_ready:
+            ref = fb_rtdb.reference(f"actuators/{zone_id}/{actuator_name}")
+            ref.update(payload)
+            return ref.get() or payload
+        with self._lock:
+            zone_acts = self._state["rtdb"]["actuators"].setdefault(zone_id, {})
+            current = zone_acts.setdefault(actuator_name, {})
+            current.update(payload)
+            self._persist_local()
+            return copy.deepcopy(current)
+
+    def get_active_anomalies(self) -> dict[str, Any]:
+        if self._firebase_ready:
+            return fb_rtdb.reference("alerts/active_anomalies").get() or {}
+        with self._lock:
+            return copy.deepcopy(self._state["rtdb"]["alerts"]["active_anomalies"])
+
+    def upsert_active_anomaly(self, alert_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._firebase_ready:
+            fb_rtdb.reference(f"alerts/active_anomalies/{alert_id}").set(payload)
+            return copy.deepcopy(payload)
+        with self._lock:
+            self._state["rtdb"]["alerts"]["active_anomalies"][alert_id] = copy.deepcopy(payload)
+            self._persist_local()
+            return copy.deepcopy(payload)
+
+    def acknowledge_anomaly(self, alert_id: str, user_action: str = "ACKNOWLEDGED_BY_ADMIN") -> dict[str, Any] | None:
+        if self._firebase_ready:
+            ref = fb_rtdb.reference(f"alerts/active_anomalies/{alert_id}")
+            current = ref.get()
+            if not current:
+                return None
+            ref.update({"acknowledged": True})
+            current["acknowledged"] = True
+            self._fs_client.collection("anomaly_logs").add(
+                {
+                    "zone_id": current.get("zone_id"),
+                    "plant_id": current.get("plant_id"),
+                    "anomaly_type": current.get("anomaly_type"),
+                    "confidence": current.get("confidence"),
+                    "timestamp": int(time.time()),
+                    "user_action_taken": user_action,
+                }
+            )
+            return current
+
+        with self._lock:
+            alerts = self._state["rtdb"]["alerts"]["active_anomalies"]
+            if alert_id not in alerts:
+                return None
+            alerts[alert_id]["acknowledged"] = True
+            alert_copy = copy.deepcopy(alerts[alert_id])
+            matched_log = False
+            for log_doc in self._state["firestore"]["anomaly_logs"]:
+                if (
+                    log_doc.get("zone_id") == alert_copy.get("zone_id")
+                    and log_doc.get("plant_id") == alert_copy.get("plant_id")
+                    and log_doc.get("anomaly_type") == alert_copy.get("anomaly_type")
+                ):
+                    log_doc["user_action_taken"] = user_action
+                    matched_log = True
+            if not matched_log:
+                self._state["firestore"]["anomaly_logs"].insert(
+                    0,
+                    {
+                        "id": f"log_{uuid.uuid4().hex[:8]}",
+                        "zone_id": alert_copy.get("zone_id"),
+                        "plant_id": alert_copy.get("plant_id"),
+                        "anomaly_type": alert_copy.get("anomaly_type"),
+                        "confidence": alert_copy.get("confidence"),
+                        "timestamp": int(time.time()),
+                        "user_action_taken": user_action,
+                    },
+                )
+            self._persist_local()
+            return alert_copy
+
+    # --------------------------------------------------------------- Firestore
+
+    def list_zones(self) -> list[dict[str, Any]]:
+        if self._firebase_ready:
+            docs = [doc.to_dict() | {"id": doc.id} for doc in self._fs_client.collection("zones").stream()]
+            return sorted(docs, key=lambda d: d.get("id", ""))
+        with self._lock:
+            zones = list(self._state["firestore"]["zones"].values())
+            return sorted(copy.deepcopy(zones), key=lambda d: d.get("id", ""))
+
+    def get_zone(self, zone_id: str) -> dict[str, Any] | None:
+        if self._firebase_ready:
+            snap = self._fs_client.collection("zones").document(zone_id).get()
+            return (snap.to_dict() | {"id": snap.id}) if snap.exists else None
+        with self._lock:
+            z = self._state["firestore"]["zones"].get(zone_id)
+            return copy.deepcopy(z) if z else None
+
+    def list_plants(self, zone_id: str | None = None) -> list[dict[str, Any]]:
+        if self._firebase_ready:
+            col = self._fs_client.collection("plants")
+            query = col.where(filter=FieldFilter("zone_id", "==", zone_id)) if zone_id else col
+            return [doc.to_dict() | {"id": doc.id} for doc in query.stream()]
+        with self._lock:
+            plants = list(self._state["firestore"]["plants"].values())
+            if zone_id:
+                plants = [p for p in plants if p.get("zone_id") == zone_id]
+            return copy.deepcopy(plants)
+
+    def list_users(self) -> list[dict[str, Any]]:
+        if self._firebase_ready:
+            docs = [doc.to_dict() for doc in self._fs_client.collection("users").stream()]
+            return sorted([_strip_secret_fields(d) for d in docs], key=lambda u: u.get("created_at", 0), reverse=True)
+        with self._lock:
+            users = [_strip_secret_fields(u) for u in self._state["firestore"]["users"].values()]
+            return sorted(users, key=lambda u: u.get("created_at", 0), reverse=True)
+
+    def get_user(self, uid: str) -> dict[str, Any] | None:
+        if self._firebase_ready:
+            snap = self._fs_client.collection("users").document(uid).get()
+            return _strip_secret_fields(snap.to_dict()) if snap.exists else None
+        with self._lock:
+            u = self._state["firestore"]["users"].get(uid)
+            return _strip_secret_fields(u) if u else None
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        norm = email.strip().lower()
+        if not norm:
+            return None
+        if self._firebase_ready:
+            docs = list(
+                self._fs_client.collection("users")
+                .where(filter=FieldFilter("email", "==", norm))
+                .limit(1)
+                .stream()
+            )
+            return _strip_secret_fields(docs[0].to_dict()) if docs else None
+        with self._lock:
+            for u in self._state["firestore"]["users"].values():
+                if str(u.get("email") or "").strip().lower() == norm:
+                    return _strip_secret_fields(u)
+            return None
+
+    def authenticate_local_user(self, email: str, password: str) -> dict[str, Any] | None:
+        """Verify email and password in local simulator mode."""
+        with self._lock:
+            norm = email.strip().lower()
+            for user in self._state["firestore"]["users"].values():
+                if user.get("email", "").lower() == norm:
+                    if verify_password(password, user.get("password_hash", "")):
+                        return _strip_secret_fields(user)
+                    return None
+        return None
+
+    def create_user(self, email: str, password: str, name: str, role: str = "user") -> dict[str, Any]:
+        now = int(time.time())
+        if self._firebase_ready:
+            fb_user = fb_auth.create_user(email=email, password=password, display_name=name)
+            fb_auth.set_custom_user_claims(fb_user.uid, {"role": role})
+            doc = {
+                "uid": fb_user.uid,
+                "email": email,
+                "name": name,
+                "role": role,
+                "status": "active",
+                "created_at": now,
+            }
+            self._fs_client.collection("users").document(fb_user.uid).set(doc)
+            return doc
+
+        with self._lock:
+            norm = email.strip().lower()
+            for existing in self._state["firestore"]["users"].values():
+                if existing.get("email", "").lower() == norm:
+                    raise ValueError(f"Email {email} already exists")
+            uid = f"uid_{uuid.uuid4().hex[:10]}"
+            doc = {
+                "uid": uid,
+                "email": norm,
+                "name": name.strip(),
+                "role": role,
+                "status": "active",
+                "created_at": now,
+                "password_hash": _hash_password(password),
+            }
+            self._state["firestore"]["users"][uid] = doc
+            self._persist_local()
+            return _strip_secret_fields(doc)
+
+    def update_user(
+        self,
+        uid: str,
+        role: str | None = None,
+        status: str | None = None,
+        name: str | None = None,
+    ) -> dict[str, Any] | None:
+        if self._firebase_ready:
+            doc_ref = self._fs_client.collection("users").document(uid)
+            snap = doc_ref.get()
+            if not snap.exists:
+                return None
+            updates: dict[str, Any] = {}
+            if role is not None:
+                updates["role"] = role
+                fb_auth.set_custom_user_claims(uid, {"role": role})
+            if status is not None:
+                updates["status"] = status
+                fb_auth.update_user(uid, disabled=(status == "suspended"))
+            if name is not None:
+                updates["name"] = name.strip()
+                fb_auth.update_user(uid, display_name=name.strip())
+            if updates:
+                doc_ref.update(updates)
+            return _strip_secret_fields(doc_ref.get().to_dict())
+
+        with self._lock:
+            user = self._state["firestore"]["users"].get(uid)
+            if not user:
+                return None
+            if role is not None:
+                user["role"] = role
+            if status is not None:
+                user["status"] = status
+            if name is not None:
+                user["name"] = name.strip()
+            self._persist_local()
+            return _strip_secret_fields(user)
+
+    def delete_user(self, uid: str) -> bool:
+        if self._firebase_ready:
+            doc_ref = self._fs_client.collection("users").document(uid)
+            if not doc_ref.get().exists:
+                return False
+            try:
+                fb_auth.delete_user(uid)
+            except Exception:
+                pass
+            doc_ref.delete()
+            return True
+
+        with self._lock:
+            if uid not in self._state["firestore"]["users"]:
+                return False
+            del self._state["firestore"]["users"][uid]
+            self._persist_local()
+            return True
+
+    def save_telemetry_history(self, records: list[dict[str, Any]]) -> None:
+        if self._history:
+            self._history.insert(records)
+            return
+        with self._lock:
+            archive = self._state["firestore"]
+            history = archive.get("telemetry_history", [])
+            known_ids = {row.get("id") for row in history}
+            new_records = [record for record in records if record["id"] not in known_ids]
+            if new_records:
+                archive["telemetry_history"] = (history + new_records)[-4000:]
+                try:
+                    self._persist_local()
+                except OSError:
+                    archive["telemetry_history"] = history
+                    raise
+
+    def query_telemetry_history(
+        self,
+        zone_id: str | None = None,
+        start_ts: int | None = None,
+        end_ts: int | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        if self._history:
+            return self._history.query(zone_id, start_ts, end_ts, limit)
+
+        with self._lock:
+            rows = self._state["firestore"].get("telemetry_history", [])
+            filtered = [
+                r
+                for r in rows
+                if (not zone_id or r.get("zone_id") == zone_id)
+                and (start_ts is None or r.get("timestamp", 0) >= start_ts)
+                and (end_ts is None or r.get("timestamp", 0) <= end_ts)
+            ]
+            filtered.sort(key=lambda r: r.get("timestamp", 0))
+            if len(filtered) > limit:
+                filtered = filtered[-limit:]
+            return copy.deepcopy(filtered)
+
+    def list_anomaly_logs(self, zone_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        if self._firebase_ready:
+            query: Any = self._fs_client.collection("anomaly_logs")
+            if zone_id:
+                query = query.where(filter=FieldFilter("zone_id", "==", zone_id))
+            try:
+                return [
+                    d.to_dict() | {"id": d.id}
+                    for d in query.order_by("timestamp", direction=fb_firestore.Query.DESCENDING).limit(limit).stream()
+                ]
+            except Exception as exc:
+                if "index" not in str(exc).lower():
+                    raise
+                rows = [
+                    d.to_dict() | {"id": d.id}
+                    for d in self._fs_client.collection("anomaly_logs")
+                    .order_by("timestamp", direction=fb_firestore.Query.DESCENDING)
+                    .limit(limit * 4)
+                    .stream()
+                ]
+                if zone_id:
+                    rows = [r for r in rows if r.get("zone_id") == zone_id]
+                return rows[:limit]
+
+        with self._lock:
+            logs = self._state["firestore"]["anomaly_logs"]
+            if zone_id:
+                logs = [l for l in logs if l.get("zone_id") == zone_id]
+            sorted_logs = sorted(logs, key=lambda l: l.get("timestamp", 0), reverse=True)
+            return copy.deepcopy(sorted_logs[:limit])
+
+    def append_anomaly_log(self, doc: dict[str, Any]) -> dict[str, Any]:
+        payload = copy.deepcopy(doc)
+        if "id" not in payload:
+            payload["id"] = f"log_{uuid.uuid4().hex[:8]}"
+        if self._firebase_ready:
+            self._fs_client.collection("anomaly_logs").document(payload["id"]).set(payload)
+            return payload
+        with self._lock:
+            self._state["firestore"]["anomaly_logs"].insert(0, payload)
+            self._persist_local()
+            return payload
+
+    def append_chat_turn(
+        self,
+        conv_id: str,
+        user_id: str,
+        user_msg: str,
+        assistant_msg: str,
+        action_suggested: dict[str, Any] | None = None,
+        suggestions: list[str] | None = None,
+        context_summary: dict[str, Any] | None = None,
+        previously_shown: list[str] | None = None,
+    ) -> dict[str, Any]:
+        now = int(time.time())
+        new_msgs = [
+            {"sender": "USER", "text": user_msg, "action_suggested": None, "timestamp": now},
+            {
+                "sender": "ASSISTANT",
+                "text": assistant_msg,
+                "action_suggested": action_suggested,
+                "timestamp": now,
+            },
+        ]
+        def updated_turn(conversation: dict[str, Any]) -> dict[str, Any]:
+            if conversation["user_id"] != user_id:
+                raise ValueError("Chat conversation belongs to a different user")
+            return conversation | {
+                "timestamp": now,
+                "messages": conversation.get("messages", []) + new_msgs,
+            } | _chat_metadata(conversation, suggestions, context_summary, previously_shown)
+
+        new_conversation = {"id": conv_id, "user_id": user_id, "messages": []}
+        if self._firebase_ready:
+            ref = self._fs_client.collection("chat_conversations").document(conv_id)
+
+            @fb_firestore.transactional
+            def save(transaction):
+                snap = ref.get(transaction=transaction)
+                updated = updated_turn(snap.to_dict() if snap.exists else new_conversation)
+                transaction.set(ref, updated)
+                return updated
+
+            return save(self._fs_client.transaction())
+
+        with self._lock:
+            convs = self._state["firestore"]["chat_conversations"]
+            convs[conv_id] = updated_turn(convs.get(conv_id, new_conversation))
+            self._persist_local()
+            return copy.deepcopy(convs[conv_id])
+
+    def set_conversation_suggestions(
+        self,
+        conv_id: str,
+        user_id: str,
+        suggestions: list[str],
+        context_summary: dict[str, Any] | None = None,
+        previously_shown: list[str] | None = None,
+    ) -> None:
+        if self._firebase_ready:
+            ref = self._fs_client.collection("chat_conversations").document(conv_id)
+
+            @fb_firestore.transactional
+            def save(transaction):
+                snap = ref.get(transaction=transaction)
+                doc = snap.to_dict() if snap.exists else None
+                if doc and doc.get("user_id") == user_id:
+                    transaction.update(ref, _chat_metadata(doc, suggestions, context_summary, previously_shown))
+
+            save(self._fs_client.transaction())
+            return
+        with self._lock:
+            conv = self._state["firestore"]["chat_conversations"].get(conv_id)
+            if not conv or conv.get("user_id") != user_id:
+                return
+            conv.update(_chat_metadata(conv, suggestions, context_summary, previously_shown))
+            self._persist_local()
+
+    def get_conversation(self, conv_id: str, user_id: str) -> dict[str, Any] | None:
+        if self._firebase_ready:
+            snap = self._fs_client.collection("chat_conversations").document(conv_id).get()
+            if not snap.exists:
+                return None
+            doc = snap.to_dict() or {}
+            return doc if doc.get("user_id") == user_id else None
+        with self._lock:
+            conv = self._state["firestore"]["chat_conversations"].get(conv_id)
+            if not conv or conv.get("user_id") != user_id:
+                return None
+            return copy.deepcopy(conv)
+
+    def list_conversations(self, user_id: str) -> list[dict[str, Any]]:
+        if self._firebase_ready:
+            docs = [
+                d.to_dict()
+                for d in self._fs_client.collection("chat_conversations")
+                .where(filter=FieldFilter("user_id", "==", user_id))
+                .stream()
+            ]
+            return sorted(docs, key=lambda c: c.get("timestamp", 0), reverse=True)
+        with self._lock:
+            convs = [c for c in self._state["firestore"]["chat_conversations"].values() if c.get("user_id") == user_id]
+            return sorted(copy.deepcopy(convs), key=lambda c: c.get("timestamp", 0), reverse=True)
+
+
+_datastore_instance: DataStore | None = None
+_datastore_lock = threading.Lock()
+
+
+def get_datastore() -> DataStore:
+    """Return singleton DataStore instance."""
+    global _datastore_instance
+    if _datastore_instance is None:
+        with _datastore_lock:
+            if _datastore_instance is None:
+                _datastore_instance = DataStore()
+    return _datastore_instance
+
+
+def set_datastore_for_tests(store: DataStore | None) -> None:
+    """Override singleton DataStore (intended for pytest isolation)."""
+    global _datastore_instance
+    with _datastore_lock:
+        _datastore_instance = store

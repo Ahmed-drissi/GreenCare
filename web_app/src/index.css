@@ -1,0 +1,49 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --gc-canvas: 243 245 240;
+  --gc-surface: 255 255 255;
+  --gc-surface-muted: 233 236 230;
+  --gc-hairline: 216 221 214;
+  --gc-ink: 13 19 16;
+  --gc-ink-muted: 83 93 87;
+  --gc-ink-faint: 131 142 135;
+  --gc-accent: 20 108 78;
+  --gc-accent-soft: 217 237 228;
+  --gc-on-accent: 245 250 247;
+  --gc-warning: 169 102 27;
+  --gc-warning-soft: 246 233 214;
+  --gc-critical: 179 38 30;
+  --gc-critical-soft: 247 225 222;
+  --gc-water: 46 106 133;
+  --gc-water-soft: 219 235 242;
+}
+
+.dark {
+  --gc-canvas: 9 12 10;
+  --gc-surface: 17 22 19;
+  --gc-surface-muted: 24 31 27;
+  --gc-hairline: 35 45 39;
+  --gc-ink: 236 241 237;
+  --gc-ink-muted: 158 169 162;
+  --gc-ink-faint: 106 117 110;
+  --gc-accent: 60 194 142;
+  --gc-accent-soft: 22 51 39;
+  --gc-on-accent: 7 23 16;
+  --gc-warning: 229 164 72;
+  --gc-warning-soft: 48 36 21;
+  --gc-critical: 242 112 102;
+  --gc-critical-soft: 56 26 24;
+  --gc-water: 107 176 207;
+  --gc-water-soft: 21 43 54;
+}
+
+body {
+  font-family: "Outfit", system-ui, sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

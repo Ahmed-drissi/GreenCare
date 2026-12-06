@@ -1,0 +1,26 @@
+# Allow only the inputs for the Vite build and Nginx runtime.
+*
+!package.json
+!package-lock.json
+!index.html
+!public/
+!public/**
+!src/
+!src/**
+!postcss.config.js
+!tailwind.config.js
+!tsconfig.json
+!tsconfig.node.json
+!vite.config.ts
+!nginx.conf.template
+!runtime-config.sh
+**/.DS_Store
+**/.env
+**/.env.*
+**/.npmrc
+**/serviceAccountKey.json
+**/*-firebase-adminsdk-*.json
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx

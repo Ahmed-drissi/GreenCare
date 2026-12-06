@@ -1,0 +1,1 @@
+"""GreenCare FastAPI backend package."""

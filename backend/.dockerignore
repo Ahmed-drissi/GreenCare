@@ -1,0 +1,16 @@
+# Allow only the files copied by the Dockerfile.
+*
+!app/
+!app/**
+!requirements.txt
+**/__pycache__/
+**/*.py[cod]
+**/.cache/
+**/.env
+**/.env.*
+**/serviceAccountKey.json
+**/*-firebase-adminsdk-*.json
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
