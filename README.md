@@ -190,7 +190,7 @@ The [`firmware/`](firmware/) directory contains the embedded sketches for physic
 2. **2WD Inspection Shuttle Robot (`firmware/2WD/2WD.ino`)**
    - **Hardware:** Arduino UNO, `L298N` motor driver (`ENA=5, IN1=7, IN2=6, IN3=8, IN4=9, ENB=10`), and two `TCRT5000` IR line sensors (`A3` Left, `A2` Right; `HIGH` on black line, `LOW` on white background).
    - **Motion Profile:** Advances along a black guide line in `~5 cm` steps (`220 ms` drive) followed by `5 s` pauses (`5000 ms`) so the onboard Raspberry Pi camera can capture sharp still images of plants without motion blur.
-   - **2-Lap Autonomous Routine:** Detects white end-of-line markers (`100 ms` confirmation), executes a calibrated `180°` turn (`570 ms` spin + post-turn line re-acquisition lock), and emits UART status events (`START_LAP_1`, `LAP_1_DONE:STOP_CAPTURE`, `START_LAP_2`, `LAP_2_DONE:STOP_CAPTURE`, `DAILY_LIMIT_REACHED`).
+   - **2-Lap Autonomous Routine:** Repeats the `5 cm` step-and-pause capture cycle in both directions (`Start -> Destination -> Start`), detects white end-of-line markers (`100 ms` confirmation), executes a calibrated `180°` turn (`570 ms` spin + post-turn line re-acquisition lock) at both endpoints, and emits UART status events (`START_LAP_1`, `LAP_1_DONE:STOP_CAPTURE`, `START_LAP_2`, `LAP_2_DONE:STOP_CAPTURE`, `DAILY_LIMIT_REACHED`).
 
 ### ESP32, Firebase & App Communication Schema
 
@@ -241,36 +241,33 @@ flowchart LR
 ```mermaid
 flowchart LR
     accTitle: 2WD autonomous plant inspection robot path
-    accDescr: Depicts the two-lap shuttle trajectory along the black line between Start and Destination with 5 cm step-and-pause intervals and 180-degree turns.
+    accDescr: Depicts the two-lap shuttle trajectory along the black line between Start and Destination with 5 cm step-and-pause intervals and 180-degree turns in both directions.
 
-    subgraph Track["Greenhouse Plant Row Track (Black Line on White Floor)"]
+    subgraph Outbound["Outbound Leg: Start → Destination"]
         direction LR
         Start(["<b>START ZONE</b><br/>White Marker<br/>(Both IR = LOW)"])
-        Step1["Step 1 (~5 cm)<br/>Drive 220 ms"]
-        Pause1["Pause 5 s<br/>📸 Pi Camera Capture"]
-        StepN["Step N (~5 cm)<br/>IR Line Tracking<br/>L=A3, R=A2"]
+        OutStep["Step (~5 cm)<br/>Drive 220 ms<br/>IR Line Tracking (A3, A2)"]
+        OutPause["Pause 5 s<br/>📸 Pi Camera Capture"]
         Dest(["<b>DESTINATION ZONE</b><br/>White Marker<br/>(100 ms confirm)"])
+
+        Start -->|"START_LAP_1 / START_LAP_2"| OutStep
+        OutStep --> OutPause
+        OutPause -->|"Repeat until line ends"| OutStep
+        OutStep -->|"End of black tape"| Dest
     end
 
-    Start -->|"START_LAP_1"| Step1
-    Step1 --> Pause1
-    Pause1 -->|"Repeat along row"| StepN
-    StepN -->|"End of black tape"| Dest
-    Dest -->|"180° Spin (570 ms)<br/>+ Line Re-lock"| StepN
-    StepN -->|"Return to Start"| Start
-    Start -->|"LAP_1_DONE:STOP_CAPTURE<br/>180° Turn -> START_LAP_2"| Step1
-    Start -->|"LAP_2_DONE:STOP_CAPTURE<br/>DAILY_LIMIT_REACHED -> Stop"| Halt(["<b>IDLE / COMPLETE</b>"])
-```
-````
+    subgraph Return["Return Leg: Destination → Start (Same Step-and-Pause Cycle)"]
+        direction RL
+        RetStart(["<b>START ZONE</b><br/>White Marker<br/>(100 ms confirm)"])
+        RetPause["Pause 5 s<br/>📸 Pi Camera Capture"]
+        RetStep["Step (~5 cm)<br/>Drive 220 ms<br/>IR Line Tracking (A3, A2)"]
 
----
+        RetStep --> RetPause
+        RetPause -->|"Repeat until line ends"| RetStep
+        RetStep -->|"End of black tape"| RetStart
+    end
 
-### 2. Add `firmware/` to the Repository Layout Table
-**Where:** Inside `## Repository layout`, right **after** the `greencare_app/` row:
-> `| [`greencare_app/`](greencare_app/) | Flutter app, on-device diagnostic model, and client tests |`[cite: 3]
-
-**Paste this single row right after that line:**
-
-```markdown
-| [`firmware/`](firmware/) | ESP32 Firebase RTDB zone controller (`GREENCARE_RTDB`) and Arduino UNO 2WD line-following robot (`2WD`) sketches |
+    Dest -->|"180° Spin (570 ms)<br/>+ Line Re-lock"| RetStep
+    RetStart -->|"LAP_1_DONE:STOP_CAPTURE<br/>180° Spin -> Start Lap 2"| Start
+    RetStart -->|"LAP_2_DONE:STOP_CAPTURE<br/>DAILY_LIMIT_REACHED -> Stop"| Halt(["<b>IDLE / COMPLETE</b>"])
 ```
