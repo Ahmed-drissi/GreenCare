@@ -867,7 +867,7 @@ export const RfidAccessManagement: React.FC = () => {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-inkMuted">
-                Plant Type (JK-TK/PlantDiseaseDetection) <span className="text-critical">*</span>
+                Plant Type <span className="text-critical">*</span>
               </label>
               <Select
                 value={zoneSpecies}
@@ -929,25 +929,32 @@ export const RfidAccessManagement: React.FC = () => {
           </div>
 
           {selectedPlantProfile && (
-            <div className="rounded-lg border border-hairline bg-canvas p-3 text-xs space-y-1.5">
-              <div className="flex items-center justify-between font-medium text-ink">
-                <span>DB Agronomic Profile: {selectedPlantProfile.name}</span>
-                <Badge variant="secondary" className="text-[10px]">
-                  {selectedPlantProfile.source_model}
-                </Badge>
+            <div className="rounded-lg border border-hairline bg-canvas p-3 text-xs space-y-2">
+              <div className="font-medium text-ink">
+                Agronomic Profile: {selectedPlantProfile.name}
               </div>
-              <div className="grid grid-cols-2 gap-2 font-mono text-[11px] text-inkMuted">
-                <div>
-                  Child: {selectedPlantProfile.child.water_ml_per_plant.toFixed(0)} mL/plant ·{" "}
-                  {selectedPlantProfile.child.optimal_moisture_min}–
-                  {selectedPlantProfile.child.optimal_moisture_max}% ·{" "}
-                  {selectedPlantProfile.child.photoperiod_hours}h LED
+              <div className="grid grid-cols-2 gap-2.5 text-[11px] text-inkMuted">
+                <div className="rounded-md border border-hairline/70 bg-surface px-2.5 py-2">
+                  <div className="mb-0.5 font-semibold text-ink">Child (Seedling)</div>
+                  <div className="font-mono leading-relaxed">
+                    {selectedPlantProfile.child.water_ml_per_plant.toFixed(0)} mL/plant ·{" "}
+                    <span className="whitespace-nowrap">
+                      {selectedPlantProfile.child.optimal_moisture_min}–
+                      {selectedPlantProfile.child.optimal_moisture_max}%
+                    </span>{" "}
+                    · {selectedPlantProfile.child.photoperiod_hours}h LED
+                  </div>
                 </div>
-                <div>
-                  Adult: {selectedPlantProfile.adult.water_ml_per_plant.toFixed(0)} mL/plant ·{" "}
-                  {selectedPlantProfile.adult.optimal_moisture_min}–
-                  {selectedPlantProfile.adult.optimal_moisture_max}% ·{" "}
-                  {selectedPlantProfile.adult.photoperiod_hours}h LED
+                <div className="rounded-md border border-hairline/70 bg-surface px-2.5 py-2">
+                  <div className="mb-0.5 font-semibold text-ink">Adult (Mature)</div>
+                  <div className="font-mono leading-relaxed">
+                    {selectedPlantProfile.adult.water_ml_per_plant.toFixed(0)} mL/plant ·{" "}
+                    <span className="whitespace-nowrap">
+                      {selectedPlantProfile.adult.optimal_moisture_min}–
+                      {selectedPlantProfile.adult.optimal_moisture_max}%
+                    </span>{" "}
+                    · {selectedPlantProfile.adult.photoperiod_hours}h LED
+                  </div>
                 </div>
               </div>
             </div>
