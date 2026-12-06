@@ -163,6 +163,61 @@ export interface ChatResponse {
   action_suggested: Record<string, unknown> | null;
 }
 
+export type AssistantPhase = "context" | "thinking" | "tool_call" | "responding" | "done";
+
+export interface AssistantActivityStep {
+  phase: AssistantPhase;
+  label: string;
+  detail?: string;
+  completed: boolean;
+}
+
+export interface AssistantActivity {
+  phase: AssistantPhase;
+  currentLabel: string;
+  thoughtBuffer: string;
+  steps: AssistantActivityStep[];
+  isStreaming: boolean;
+}
+
+export type ChatStreamEvent =
+  | { type: "status"; phase: AssistantPhase; label: string; detail?: string }
+  | { type: "thought"; delta: string }
+  | {
+      type: "tool";
+      name: string;
+      status: "calling" | "done" | "error";
+      detail?: string;
+      result?: Record<string, unknown>;
+    }
+  | { type: "token"; delta: string }
+  | { type: "suggestions_loading" }
+  | {
+      type: "done";
+      conversation_id: string;
+      zone_id: string;
+      provider: string;
+      reply: string;
+      tool_calls: Array<Record<string, unknown>>;
+      action_suggested: Record<string, unknown> | null;
+      suggestions?: string[];
+    };
+
+export interface SavedChatMessage {
+  sender: "USER" | "ASSISTANT";
+  text: string;
+  action_suggested?: Record<string, unknown> | null;
+  timestamp: number;
+}
+
+export interface SavedConversation {
+  id: string;
+  user_id: string;
+  timestamp: number;
+  messages: SavedChatMessage[];
+  suggestions?: string[];
+}
+
 export type RfidCardStatus = "AUTHORIZED" | "UNRECOGNIZED" | "BLOCKED";
 
 export interface RfidLastScan {

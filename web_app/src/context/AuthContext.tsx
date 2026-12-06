@@ -1,5 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import axios from "axios";
+import { useQueryClient } from "@tanstack/react-query";
 import { onIdTokenChanged, signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { auth, isFirebaseConfigured } from "@/firebase/config";
 import {
@@ -24,25 +25,44 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const queryClient = useQueryClient();
   const [user, setUser] = useState<GreenCareUser | null>(null);
   const [token, setTokenState] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const lastUidRef = useRef<string | null>(null);
 
   const applyToken = useCallback((newToken: string | null) => {
     setTokenState(newToken);
     setAuthToken(newToken);
   }, []);
 
+  const clearCachedSessionData = useCallback(() => {
+    queryClient.clear();
+    try {
+      localStorage.removeItem("gc_active_conversation_id");
+    } catch {
+      // ignore storage errors
+    }
+  }, [queryClient]);
+
   useEffect(() => {
     if (isFirebaseConfigured && auth) {
       const fbAuth = auth;
       const unsubscribe = onIdTokenChanged(fbAuth, async (fbUser) => {
         if (!fbUser) {
+          if (lastUidRef.current !== null) {
+            clearCachedSessionData();
+          }
+          lastUidRef.current = null;
           setUser(null);
           applyToken(null);
           setLoading(false);
           return;
         }
+        if (lastUidRef.current && lastUidRef.current !== fbUser.uid) {
+          clearCachedSessionData();
+        }
+        lastUidRef.current = fbUser.uid;
         try {
           const idTokenResult = await fbUser.getIdTokenResult();
           const idToken = idTokenResult.token;
@@ -102,9 +122,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (me.role !== "admin" || me.status === "suspended") {
           localStorage.removeItem(DEMO_TOKEN_STORAGE_KEY);
           localStorage.removeItem(DEMO_USER_STORAGE_KEY);
+          clearCachedSessionData();
           setUser(null);
           applyToken(null);
         } else {
+          lastUidRef.current = me.uid;
           setUser(me);
           applyToken(savedToken);
         }
@@ -112,11 +134,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       .catch(() => {
         localStorage.removeItem(DEMO_TOKEN_STORAGE_KEY);
         localStorage.removeItem(DEMO_USER_STORAGE_KEY);
+        clearCachedSessionData();
         setUser(null);
         applyToken(null);
       })
       .finally(() => setLoading(false));
-  }, [applyToken]);
+  }, [applyToken, clearCachedSessionData]);
 
   const login = useCallback(
     async (email: string, password: string) => {
@@ -156,6 +179,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (res.user.role !== "admin") {
           throw new Error("Administrator privileges required to access the Web Console.");
         }
+        clearCachedSessionData();
+        lastUidRef.current = res.user.uid;
         localStorage.setItem(DEMO_TOKEN_STORAGE_KEY, res.access_token);
         localStorage.setItem(DEMO_USER_STORAGE_KEY, JSON.stringify(res.user));
         setUser(res.user);
@@ -164,7 +189,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw new Error(getApiErrorMessage(err));
       }
     },
-    [applyToken]
+    [applyToken, clearCachedSessionData]
   );
 
   const logout = useCallback(async () => {
@@ -173,9 +198,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     localStorage.removeItem(DEMO_TOKEN_STORAGE_KEY);
     localStorage.removeItem(DEMO_USER_STORAGE_KEY);
+    lastUidRef.current = null;
+    clearCachedSessionData();
     setUser(null);
     applyToken(null);
-  }, [applyToken]);
+  }, [applyToken, clearCachedSessionData]);
 
   return (
     <AuthContext.Provider
