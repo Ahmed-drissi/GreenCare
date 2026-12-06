@@ -351,6 +351,19 @@ class BackendApiClient {
     return items.whereType<Map<String, dynamic>>().toList();
   }
 
+  Future<bool> deleteConversation(String conversationId) async {
+    final encodedId = Uri.encodeComponent(conversationId);
+    final res = await _client.delete(
+      Uri.parse('$baseUrl/assistant/conversations/$encodedId'),
+      headers: _headers(),
+    );
+    if (res.statusCode == 404) {
+      return false;
+    }
+    final decoded = await _decodeJson(res);
+    return decoded['deleted'] == true || res.statusCode == 200;
+  }
+
   Future<Map<String, dynamic>> fetchTreatmentPlan({
     required String diseaseLabel,
     required double confidence,

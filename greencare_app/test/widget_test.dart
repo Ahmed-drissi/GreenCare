@@ -9,8 +9,11 @@ import 'package:greencare/data/repositories/auth_repository.dart';
 import 'package:greencare/data/repositories/chat_repository.dart';
 import 'package:greencare/data/repositories/diagnostic_repository.dart';
 import 'package:greencare/data/repositories/greenhouse_repository.dart';
+import 'package:greencare/data/services/backend_api_client.dart';
 import 'package:greencare/data/services/chat_storage.dart';
 import 'package:greencare/data/services/voice_service.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:greencare/domain/models/diagnostic.dart';
 import 'package:greencare/domain/models/greenhouse.dart';
 import 'package:greencare/main.dart';
@@ -107,12 +110,13 @@ void main() {
     GreenhouseRepository ghRepo, {
     VoiceService? voiceService,
     ChatStorage? chatStorage,
+    ChatRepository? chatRepository,
     DiagnosticRepository? diagnosticRepository,
   }) {
     return GreenCareApp(
       authRepository: AuthRepository(delay: const Duration(milliseconds: 10)),
       greenhouseRepository: ghRepo,
-      chatRepository: ChatRepository(
+      chatRepository: chatRepository ?? ChatRepository(
         latency: const Duration(milliseconds: 10),
         storage: chatStorage ?? InMemoryChatStorage(),
       ),
@@ -625,6 +629,209 @@ void main() {
       expect(find.text('Corn · 16 pots'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
+      ghRepo.dispose();
+    },
+  );
+
+  testWidgets(
+    'Assistant history deletes chats via button and swipe after confirmation',
+    (WidgetTester tester) async {
+      final storage = InMemoryChatStorage();
+      final ghRepo = GreenhouseRepository(
+        connectDelay: const Duration(milliseconds: 10),
+        tick: const Duration(minutes: 5),
+      );
+
+      await tester.pumpWidget(buildTestApp(ghRepo, chatStorage: storage));
+      await tester.pump(const Duration(milliseconds: 50));
+      await signIn(tester);
+
+      await tester.tap(find.text('Assistant'));
+      await tester.pump(const Duration(milliseconds: 80));
+
+      // Create first conversation.
+      await tester.enterText(
+        find.byKey(const Key('chat_input_field')),
+        'Première question irrigation',
+      );
+      await tester.tap(find.byKey(const Key('chat_send_button')));
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // Start new conversation and create second conversation.
+      await tester.tap(find.byTooltip('Nouvelle conversation'));
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.enterText(
+        find.byKey(const Key('chat_input_field')),
+        'Deuxième question climat',
+      );
+      await tester.tap(find.byKey(const Key('chat_send_button')));
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // Open history sheet -> both conversations present, newest active.
+      await tester.tap(find.byTooltip('Historique'));
+      await tester.pumpAndSettle();
+      expect(find.text('Première question irrigation'), findsOneWidget);
+      expect(find.text('Deuxième question climat'), findsOneWidget);
+      expect(find.text('En cours'), findsOneWidget);
+
+      // Cancel delete on the first conversation -> conversation remains.
+      final deleteButtons = find.byIcon(Icons.delete_outline_rounded);
+      expect(deleteButtons, findsNWidgets(2));
+      await tester.tap(deleteButtons.first);
+      await tester.pumpAndSettle();
+      expect(find.text('Supprimer cette conversation ?'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('cancel_delete_conversation_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Deuxième question climat'), findsOneWidget);
+
+      // Confirm delete on the active conversation -> removed from history and resets active chat.
+      await tester.tap(find.byIcon(Icons.delete_outline_rounded).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('confirm_delete_conversation_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Deuxième question climat'), findsNothing);
+      expect(find.text('Première question irrigation'), findsOneWidget);
+      expect(find.text('En cours'), findsNothing);
+
+      // Swipe-to-delete remaining conversation -> confirm removes all history & shows EmptyState.
+      await tester.drag(find.text('Première question irrigation'), const Offset(-400, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('Supprimer cette conversation ?'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('confirm_delete_conversation_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Aucune conversation passée'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Close sheet and confirm persistence reflects deletion across reload.
+      Navigator.of(tester.element(find.text('Aucune conversation passée'))).pop();
+      await tester.pumpAndSettle();
+      final reloadedRepo = ChatRepository(storage: storage);
+      reloadedRepo.setAccount('exploitant@greencare.tn');
+      await reloadedRepo.loadHistory();
+      expect(reloadedRepo.history, isEmpty);
+
+      await tester.pumpWidget(const SizedBox());
+      ghRepo.dispose();
+    },
+  );
+
+  testWidgets(
+    'ChatRepository deletes remote chats, syncs external deletions, and surfaces delete errors',
+    (WidgetTester tester) async {
+      final storage = InMemoryChatStorage();
+      final ghRepo = GreenhouseRepository(
+        connectDelay: const Duration(milliseconds: 10),
+        tick: const Duration(minutes: 5),
+      );
+      final connectFuture = ghRepo.connect();
+      await tester.pump(const Duration(milliseconds: 30));
+      await connectFuture;
+
+      var remoteConvs = <Map<String, dynamic>>[
+        {
+          'id': 'conv_remote1',
+          'timestamp': 1796588000,
+          'messages': [
+            {'sender': 'USER', 'text': 'Arrosage zone A ?', 'timestamp': 1796588000},
+            {'sender': 'ASSISTANT', 'text': 'Zone A est sèche.', 'timestamp': 1796588001},
+          ],
+          'suggestions': ['Arroser zone A'],
+        },
+        {
+          'id': 'conv_remote2',
+          'timestamp': 1796587000,
+          'messages': [
+            {'sender': 'USER', 'text': 'Température tomates ?', 'timestamp': 1796587000},
+            {'sender': 'ASSISTANT', 'text': '25°C dans la serre.', 'timestamp': 1796587001},
+          ],
+          'suggestions': <String>[],
+        },
+      ];
+      final deletedRequests = <String>[];
+      var failDelete = false;
+
+      final mockClient = MockClient((req) async {
+        if (req.method == 'GET' && req.url.path.endsWith('/assistant/conversations')) {
+          return http.Response(
+            jsonEncode({'count': remoteConvs.length, 'items': remoteConvs}),
+            200,
+          );
+        }
+        if (req.method == 'DELETE' &&
+            req.url.path.contains('/assistant/conversations/')) {
+          final id = req.url.pathSegments.last;
+          if (failDelete) {
+            return http.Response(jsonEncode({'detail': 'db unavailable'}), 500);
+          }
+          deletedRequests.add(id);
+          final before = remoteConvs.length;
+          remoteConvs = remoteConvs.where((c) => c['id'] != id).toList();
+          if (remoteConvs.length == before) {
+            return http.Response(jsonEncode({'detail': 'Not found'}), 404);
+          }
+          return http.Response(jsonEncode({'deleted': true, 'id': id}), 200);
+        }
+        if (req.method == 'POST' && req.url.path.endsWith('/assistant/suggestions')) {
+          return http.Response(
+            jsonEncode({'suggestions': ['Vérifier serre']}),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final apiClient = BackendApiClient(
+        httpClient: mockClient,
+        baseUrl: 'http://localhost:8000/api/v1',
+        firebaseApiKey: '',
+      )..setToken('test-token');
+
+      final chatRepo = ChatRepository(
+        latency: const Duration(milliseconds: 10),
+        apiClient: apiClient,
+        storage: storage,
+      );
+      final vm = AssistantViewModel(
+        chatRepository: chatRepo,
+        greenhouseRepository: ghRepo,
+        voiceService: _FakeVoiceService(),
+      );
+
+      vm.ensureSeeded('fr', 'Exploitant', accountKey: 'uid_test');
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(vm.history.map((c) => c.id), ['conv_remote1', 'conv_remote2']);
+
+      // Backend error leaves conversation intact and sets historyError.
+      failDelete = true;
+      final failedOk = await vm.deleteConversation(
+        'conv_remote1',
+        lang: 'fr',
+        userName: 'Exploitant',
+      );
+      expect(failedOk, isFalse);
+      expect(vm.historyError, isNotNull);
+      expect(vm.history.map((c) => c.id), ['conv_remote1', 'conv_remote2']);
+
+      // Clearing failure deletes remotely and locally.
+      failDelete = false;
+      final ok = await vm.deleteConversation(
+        'conv_remote1',
+        lang: 'fr',
+        userName: 'Exploitant',
+      );
+      expect(ok, isTrue);
+      expect(deletedRequests, ['conv_remote1']);
+      expect(vm.historyError, isNull);
+      expect(vm.history.map((c) => c.id), ['conv_remote2']);
+
+      // Simulate external deletion on web -> loadHistory prunes stale backend chat.
+      remoteConvs = const [];
+      await vm.refreshHistory();
+      expect(vm.history, isEmpty);
+
+      vm.dispose();
       ghRepo.dispose();
     },
   );

@@ -121,8 +121,18 @@ class ChatRepository {
             .map(_conversationFromBackend)
             .whereType<Conversation>()
             .toList();
+        final remoteIds = remote.map((c) => c.id).toSet();
+        final beforeCount = _history.length;
+        // Prune backend-synced conversations that were deleted elsewhere
+        // while keeping offline-only ('conv-...') drafts intact.
+        _history.removeWhere(
+          (c) => !c.id.startsWith('conv-') && !remoteIds.contains(c.id),
+        );
+        final removedStale = _history.length != beforeCount;
         if (remote.isNotEmpty) {
           _mergeConversations(remote);
+        }
+        if (remote.isNotEmpty || removedStale) {
           await _persistHistory();
         }
       } catch (_) {
@@ -239,6 +249,24 @@ class ChatRepository {
       _history.removeRange(_maxPersistedConversations, _history.length);
     }
     unawaited(_persistHistory());
+  }
+
+  /// Deletes a saved conversation from the backend (when synced) and local
+  /// account storage. Propagates errors for backend-synced chats so callers
+  /// do not mask failed remote deletions.
+  Future<void> deleteConversation(String id) async {
+    final api = _api;
+    if (api != null && api.hasToken && !id.startsWith('conv-')) {
+      await api.deleteConversation(id);
+    }
+    final before = _history.length;
+    _history.removeWhere((c) => c.id == id);
+    if (_backendConversationId == id) {
+      _backendConversationId = null;
+    }
+    if (_history.length != before) {
+      await _persistHistory();
+    }
   }
 
   ProposedWatering? _parseSuggestedAction(

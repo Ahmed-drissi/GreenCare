@@ -520,6 +520,26 @@ class AppLocalizationsEn extends AppLocalizations {
   String get newConversation => 'New conversation';
 
   @override
+  String get deleteConversation => 'Delete conversation';
+
+  @override
+  String get deleteConversationConfirmTitle => 'Delete this conversation?';
+
+  @override
+  String get deleteConversationConfirmBody =>
+      'It will be permanently removed from your saved history.';
+
+  @override
+  String get deleteAction => 'Delete';
+
+  @override
+  String get deleteConversationError =>
+      'Couldn\'t delete conversation. Please try again.';
+
+  @override
+  String get activeConversationBadge => 'Active';
+
+  @override
   String get noHistoryTitle => 'No past conversations';
 
   @override

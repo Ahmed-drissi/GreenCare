@@ -22,11 +22,18 @@ class AssistantViewModel extends ChangeNotifier {
   final VoiceService _voice;
 
   String _conversationId = 'conv-active';
+  String get conversationId => _conversationId;
   DateTime _startedAt = DateTime.now();
   final List<ChatMessage> _messages = [];
   List<ChatMessage> get messages => List.unmodifiable(_messages);
 
   List<Conversation> get history => _chat.history;
+
+  String? _deletingConversationId;
+  String? get deletingConversationId => _deletingConversationId;
+
+  String? _historyError;
+  String? get historyError => _historyError;
 
   List<String> _suggestions = const [];
   List<String> get suggestions => List.unmodifiable(_suggestions);
@@ -64,6 +71,24 @@ class AssistantViewModel extends ChangeNotifier {
     _notify();
   }
 
+  void clearHistoryError() {
+    if (_historyError == null) return;
+    _historyError = null;
+    _notify();
+  }
+
+  void _stopActiveInteractions() {
+    _streamSub?.cancel();
+    unawaited(_voice.stopListening());
+    unawaited(_voice.stopSpeaking());
+    _isThinking = false;
+    _isLoadingSuggestions = false;
+    _isListening = false;
+    _liveTranscript = '';
+    _voiceError = null;
+    _playingMessageId = null;
+  }
+
   void ensureSeeded(
     String lang,
     String userName, {
@@ -72,19 +97,13 @@ class AssistantViewModel extends ChangeNotifier {
     final normalizedKey = accountKey.trim().isEmpty ? 'default' : accountKey.trim();
     if (_activeAccountKey != normalizedKey) {
       _suggestionsRequest++;
-      _streamSub?.cancel();
-      unawaited(_voice.stopListening());
-      unawaited(_voice.stopSpeaking());
+      _stopActiveInteractions();
       _chat.setAccount(normalizedKey);
       _activeAccountKey = normalizedKey;
       _seeded = false;
       _seededLang = null;
-      _isThinking = false;
-      _isLoadingSuggestions = false;
-      _isListening = false;
-      _liveTranscript = '';
-      _voiceError = null;
-      _playingMessageId = null;
+      _deletingConversationId = null;
+      _historyError = null;
       _suggestions = const [];
       _messages.clear();
     }
@@ -99,19 +118,13 @@ class AssistantViewModel extends ChangeNotifier {
 
   void clearForSignOut() {
     _suggestionsRequest++;
-    _streamSub?.cancel();
-    unawaited(_voice.stopListening());
-    unawaited(_voice.stopSpeaking());
+    _stopActiveInteractions();
     _chat.setAccount('signed_out');
     _activeAccountKey = null;
     _seeded = false;
     _seededLang = null;
-    _isThinking = false;
-    _isLoadingSuggestions = false;
-    _isListening = false;
-    _liveTranscript = '';
-    _voiceError = null;
-    _playingMessageId = null;
+    _deletingConversationId = null;
+    _historyError = null;
     _suggestions = const [];
     _messages.clear();
     _notify();
@@ -605,16 +618,8 @@ class AssistantViewModel extends ChangeNotifier {
   }
 
   void startNewConversation(String lang, String userName) {
-    _streamSub?.cancel();
-    unawaited(_voice.stopListening());
-    unawaited(_voice.stopSpeaking());
+    _stopActiveInteractions();
     _chat.setActiveBackendConversationId(null);
-    _isThinking = false;
-    _isLoadingSuggestions = false;
-    _isListening = false;
-    _liveTranscript = '';
-    _voiceError = null;
-    _playingMessageId = null;
     if (_messages.any((m) => m.author == ChatAuthor.user)) {
       _archiveCurrent(_messages.first.text);
     }
@@ -623,17 +628,9 @@ class AssistantViewModel extends ChangeNotifier {
   }
 
   void openConversation(Conversation conv, {String lang = 'fr'}) {
-    _streamSub?.cancel();
-    unawaited(_voice.stopListening());
-    unawaited(_voice.stopSpeaking());
+    _stopActiveInteractions();
     _chat.setActiveBackendConversationId(conv.id);
     _suggestions = List.of(conv.suggestions);
-    _isThinking = false;
-    _isLoadingSuggestions = false;
-    _isListening = false;
-    _liveTranscript = '';
-    _voiceError = null;
-    _playingMessageId = null;
     _conversationId = conv.id;
     _startedAt = conv.startedAt;
     _messages
@@ -647,6 +644,45 @@ class AssistantViewModel extends ChangeNotifier {
         messages: conv.messages,
       ),
     );
+  }
+
+  /// Permanently deletes a saved conversation. If it is currently active,
+  /// resets the chat to a fresh welcome screen without re-archiving it.
+  Future<bool> deleteConversation(
+    String id, {
+    required String lang,
+    required String userName,
+    String? errorMessage,
+  }) async {
+    if (_deletingConversationId == id) return false;
+    final deletingActive = _conversationId == id;
+    _deletingConversationId = id;
+    _historyError = null;
+    _notify();
+
+    try {
+      await _chat.deleteConversation(id);
+    } catch (_) {
+      if (_disposed) return false;
+      _deletingConversationId = null;
+      _historyError = errorMessage ??
+          (lang == 'fr'
+              ? 'Impossible de supprimer la conversation.'
+              : "Couldn't delete conversation.");
+      _notify();
+      return false;
+    }
+
+    if (_disposed) return false;
+    _deletingConversationId = null;
+    if (deletingActive || _conversationId == id) {
+      _suggestionsRequest++;
+      _stopActiveInteractions();
+      _chat.setActiveBackendConversationId(null);
+      _resetToWelcome(lang, userName);
+    }
+    _notify();
+    return true;
   }
 
   void _notify() {
