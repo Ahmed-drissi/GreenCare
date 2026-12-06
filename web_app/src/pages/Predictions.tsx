@@ -32,6 +32,7 @@ import {
 } from "@/services/api";
 import type { ActiveAnomaly, WaterPredictionResponse } from "@/types/greencare";
 import { Badge } from "@/components/ui/badge";
+import { PaginationControls } from "@/components/PaginationControls";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
@@ -75,6 +76,10 @@ export const Predictions: React.FC = () => {
   const [simClass, setSimClass] = useState(EDGE_CV_CLASSES[0]);
   const [simPlant, setSimPlant] = useState("plant_04");
   const [simConf, setSimConf] = useState("0.93");
+  const [alertsPage, setAlertsPage] = useState(0);
+  const [alertsPageSize, setAlertsPageSize] = useState(4);
+  const [logsPage, setLogsPage] = useState(0);
+  const [logsPageSize, setLogsPageSize] = useState(10);
 
   const { data: liveMeta } = useQuery({
     queryKey: ["live-telemetry"],
@@ -136,6 +141,20 @@ export const Predictions: React.FC = () => {
 
   const activeAlerts = anomalyData?.active_anomalies || [];
   const anomalyLogs = anomalyData?.logs || [];
+
+  const alertsTotalPages = Math.max(1, Math.ceil(activeAlerts.length / alertsPageSize));
+  const safeAlertsPage = Math.min(alertsPage, alertsTotalPages - 1);
+  const pagedAlerts = activeAlerts.slice(
+    safeAlertsPage * alertsPageSize,
+    (safeAlertsPage + 1) * alertsPageSize
+  );
+
+  const logsTotalPages = Math.max(1, Math.ceil(anomalyLogs.length / logsPageSize));
+  const safeLogsPage = Math.min(logsPage, logsTotalPages - 1);
+  const pagedLogs = anomalyLogs.slice(
+    safeLogsPage * logsPageSize,
+    (safeLogsPage + 1) * logsPageSize
+  );
 
   return (
     <div className="space-y-6">
@@ -380,17 +399,30 @@ export const Predictions: React.FC = () => {
 
         {/* Active Edge CV Anomalies */}
         <Card className="lg:col-span-7">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-warning" />
-              Live Edge CV Disease Alerts ({activeAlerts.length})
-            </CardTitle>
-            <CardDescription>
-              Real-time leaf detections published by Raspberry Pi YOLO edge nodes.
-            </CardDescription>
+          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <AlertTriangle className="h-5 w-5 text-warning" />
+                Live Edge CV Disease Alerts ({activeAlerts.length})
+              </CardTitle>
+              <CardDescription>
+                Real-time leaf detections published by Raspberry Pi YOLO edge nodes.
+              </CardDescription>
+            </div>
+            <PaginationControls
+              page={safeAlertsPage}
+              totalPages={alertsTotalPages}
+              onPageChange={setAlertsPage}
+              pageSize={alertsPageSize}
+              pageSizeOptions={[4, 8, 15]}
+              onPageSizeChange={(size) => {
+                setAlertsPageSize(size);
+                setAlertsPage(0);
+              }}
+            />
           </CardHeader>
           <CardContent className="space-y-3">
-            {activeAlerts.map((alert) => (
+            {pagedAlerts.map((alert) => (
               <div
                 key={alert.id}
                 className="flex flex-col gap-3 rounded-xl border border-hairline bg-canvas p-4 sm:flex-row sm:items-center sm:justify-between"
@@ -428,9 +460,22 @@ export const Predictions: React.FC = () => {
 
       {/* Historical Anomaly Logs */}
       <Card>
-        <CardHeader>
-          <CardTitle>Firestore Anomaly Audit Trail</CardTitle>
-          <CardDescription>Historical detections and recorded agronomic interventions</CardDescription>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle>Firestore Anomaly Audit Trail ({anomalyLogs.length})</CardTitle>
+            <CardDescription>Historical detections and recorded agronomic interventions</CardDescription>
+          </div>
+          <PaginationControls
+            page={safeLogsPage}
+            totalPages={logsTotalPages}
+            onPageChange={setLogsPage}
+            pageSize={logsPageSize}
+            pageSizeOptions={[10, 15, 25, 50]}
+            onPageSizeChange={(size) => {
+              setLogsPageSize(size);
+              setLogsPage(0);
+            }}
+          />
         </CardHeader>
         <CardContent className="p-0">
           <Table>
@@ -444,7 +489,7 @@ export const Predictions: React.FC = () => {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {anomalyLogs.map((log) => (
+              {pagedLogs.map((log) => (
                 <TableRow key={log.id}>
                   <TableCell className="font-mono text-xs text-inkMuted tabular-nums">
                     {formatUnixTime(log.timestamp)}
@@ -467,6 +512,13 @@ export const Predictions: React.FC = () => {
                   </TableCell>
                 </TableRow>
               ))}
+              {anomalyLogs.length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={5} className="py-8 text-center text-sm text-inkMuted">
+                    No anomaly history logs recorded yet.
+                  </TableCell>
+                </TableRow>
+              )}
             </TableBody>
           </Table>
         </CardContent>

@@ -421,6 +421,7 @@ def trigger_manual_archive(
 @router.get("/anomalies")
 def list_anomalies(
     zone_id: str | None = Query(default=None),
+    limit: int = Query(default=500, ge=1, le=2000),
     _: AuthenticatedUser = Depends(get_current_user),
     store: DataStore = Depends(get_datastore),
 ) -> dict[str, Any]:
@@ -432,7 +433,7 @@ def list_anomalies(
         if not zone_id or payload.get("zone_id") == zone_id
     ]
     active_list.sort(key=lambda a: a.get("timestamp", 0), reverse=True)
-    logs = store.list_anomaly_logs(zone_id=zone_id, limit=100)
+    logs = store.list_anomaly_logs(zone_id=zone_id, limit=limit)
     return {"active_anomalies": active_list, "logs": logs}
 
 

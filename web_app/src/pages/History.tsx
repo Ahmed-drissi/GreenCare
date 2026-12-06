@@ -10,6 +10,7 @@ import {
 } from "@/services/api";
 import { SENSOR_SERIES, TelemetryChart, type SensorKey } from "@/components/TelemetryChart";
 import { Badge } from "@/components/ui/badge";
+import { PaginationControls } from "@/components/PaginationControls";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -43,6 +44,7 @@ export const History: React.FC = () => {
     "air_humidity",
   ]);
   const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(15);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [archiving, setArchiving] = useState(false);
@@ -147,10 +149,10 @@ export const History: React.FC = () => {
     }
   };
 
-  const pageSize = 15;
   const reversedRecords = useMemo(() => [...records].reverse(), [records]);
   const totalPages = Math.max(1, Math.ceil(reversedRecords.length / pageSize));
-  const pagedRecords = reversedRecords.slice(page * pageSize, (page + 1) * pageSize);
+  const safePage = Math.min(page, totalPages - 1);
+  const pagedRecords = reversedRecords.slice(safePage * pageSize, (safePage + 1) * pageSize);
 
   return (
     <div className="space-y-6">
@@ -337,32 +339,22 @@ export const History: React.FC = () => {
 
       {/* Data Preview Table */}
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <CardTitle>Archived Records</CardTitle>
+            <CardTitle>Archived Records ({reversedRecords.length})</CardTitle>
             <CardDescription>Latest snapshots sorted newest first</CardDescription>
           </div>
-          <div className="flex items-center gap-2 font-mono text-xs text-inkMuted">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={page === 0}
-              onClick={() => setPage((p) => Math.max(0, p - 1))}
-            >
-              Prev
-            </Button>
-            <span>
-              Page {page + 1} / {totalPages}
-            </span>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={page + 1 >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-            >
-              Next
-            </Button>
-          </div>
+          <PaginationControls
+            page={safePage}
+            totalPages={totalPages}
+            onPageChange={setPage}
+            pageSize={pageSize}
+            pageSizeOptions={[15, 25, 50, 100]}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setPage(0);
+            }}
+          />
         </CardHeader>
         <CardContent className="p-0">
           <Table>
