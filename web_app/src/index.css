@@ -47,3 +47,39 @@ body {
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+@keyframes gc-shimmer-slide {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.gc-shimmer-text {
+  background: linear-gradient(
+    90deg,
+    rgb(var(--gc-ink-muted)) 0%,
+    rgb(var(--gc-ink-muted)) 35%,
+    rgb(var(--gc-accent)) 50%,
+    rgb(var(--gc-ink-muted)) 65%,
+    rgb(var(--gc-ink-muted)) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: gc-shimmer-slide 1.8s linear infinite;
+}
+
+.gc-shimmer-bar {
+  background: linear-gradient(
+    90deg,
+    rgb(var(--gc-surface-muted)) 0%,
+    rgb(var(--gc-accent-soft)) 50%,
+    rgb(var(--gc-surface-muted)) 100%
+  );
+  background-size: 200% 100%;
+  animation: gc-shimmer-slide 1.5s ease-in-out infinite;
+}

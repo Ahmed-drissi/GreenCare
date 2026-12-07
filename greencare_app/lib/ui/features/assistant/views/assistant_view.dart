@@ -75,11 +75,90 @@ class _AssistantViewState extends State<AssistantView> {
     });
   }
 
+  Future<bool?> _confirmDeleteDialog(
+    BuildContext dialogContext,
+    Conversation conv,
+    AppLocalizations l10n,
+  ) {
+    final c = dialogContext.colors;
+    final text = Theme.of(dialogContext).textTheme;
+    return showDialog<bool>(
+      context: dialogContext,
+      builder: (dCtx) => AlertDialog(
+        backgroundColor: c.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(Radii.lg),
+          side: BorderSide(color: c.hairline),
+        ),
+        title: Text(
+          l10n.deleteConversationConfirmTitle,
+          style: text.titleLarge,
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              conv.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: text.titleSmall!.copyWith(color: c.ink),
+            ),
+            const SizedBox(height: Gap.xs),
+            Text(
+              l10n.deleteConversationConfirmBody,
+              style: text.bodyMedium,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            key: const Key('cancel_delete_conversation_button'),
+            onPressed: () => Navigator.of(dCtx).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          TextButton(
+            key: const Key('confirm_delete_conversation_button'),
+            style: TextButton.styleFrom(
+              foregroundColor: c.critical,
+              backgroundColor: c.criticalSoft,
+            ),
+            onPressed: () => Navigator.of(dCtx).pop(true),
+            child: Text(l10n.deleteAction),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<bool> _deleteWithConfirmation(
+    BuildContext sheetContext,
+    AssistantViewModel vm,
+    Conversation conv,
+    AppLocalizations l10n,
+    String lang,
+    String userName,
+  ) async {
+    final confirmed = await _confirmDeleteDialog(sheetContext, conv, l10n);
+    if (confirmed != true) return false;
+    return vm.deleteConversation(
+      conv.id,
+      lang: lang,
+      userName: userName,
+      errorMessage: l10n.deleteConversationError,
+    );
+  }
+
   Future<void> _openHistory(
     BuildContext context,
     AssistantViewModel vm,
     AppLocalizations l10n,
   ) {
+    final lang = context.read<SettingsViewModel>().locale.languageCode;
+    final userName =
+        context.read<SessionViewModel>().user?.firstName ?? 'Yasmine';
+    vm.clearHistoryError();
     vm.refreshHistory();
     return showModalBottomSheet<void>(
       context: context,
@@ -91,6 +170,7 @@ class _AssistantViewState extends State<AssistantView> {
           listenable: vm,
           builder: (ctx, _) {
             final history = vm.history;
+            final err = vm.historyError;
             return Padding(
               padding: const EdgeInsets.fromLTRB(Gap.page, 0, Gap.page, Gap.xl),
               child: Column(
@@ -107,18 +187,55 @@ class _AssistantViewState extends State<AssistantView> {
                         icon: PhosphorIconsRegular.plus,
                         onPressed: () {
                           Navigator.of(ctx).pop();
-                          final lang = context
-                              .read<SettingsViewModel>()
-                              .locale
-                              .languageCode;
-                          final userName =
-                              context.read<SessionViewModel>().user?.firstName ??
-                                  'Yasmine';
                           vm.startNewConversation(lang, userName);
                         },
                       ),
                     ],
                   ),
+                  if (err != null) ...[
+                    const SizedBox(height: Gap.md),
+                    Container(
+                      key: const Key('history_delete_error_banner'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Gap.md,
+                        vertical: Gap.xs + 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.criticalSoft,
+                        borderRadius: BorderRadius.circular(Radii.md),
+                        border: Border.all(
+                          color: c.critical.withValues(alpha: 0.3),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            PhosphorIconsRegular.warningOctagon,
+                            size: 16,
+                            color: c.critical,
+                          ),
+                          const SizedBox(width: Gap.sm),
+                          Expanded(
+                            child: Text(
+                              err,
+                              style: text.bodySmall!.copyWith(
+                                color: c.critical,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            icon: Icon(
+                              PhosphorIconsRegular.x,
+                              size: 16,
+                              color: c.critical,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: vm.clearHistoryError,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: Gap.lg),
                   if (history.isEmpty)
                     Flexible(
@@ -138,51 +255,206 @@ class _AssistantViewState extends State<AssistantView> {
                         separatorBuilder: (_, _) => const Divider(height: 1),
                         itemBuilder: (_, i) {
                           final conv = history[i];
-                          return Pressable(
-                            onTap: () {
-                              Navigator.of(ctx).pop();
-                              final lang = context
-                                  .read<SettingsViewModel>()
-                                  .locale
-                                  .languageCode;
-                              vm.openConversation(conv, lang: lang);
-                            },
-                            borderRadius: BorderRadius.circular(Radii.sm),
-                            semanticLabel: conv.title,
+                          final isActive = conv.id == vm.conversationId;
+                          final isDeleting =
+                              vm.deletingConversationId == conv.id;
+                          return Dismissible(
+                            key: ValueKey('dismiss_conversation_${conv.id}'),
+                            direction: isDeleting
+                                ? DismissDirection.none
+                                : DismissDirection.endToStart,
+                            background: Container(
+                              alignment: Alignment.centerRight,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: Gap.lg,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.criticalSoft,
+                                borderRadius: BorderRadius.circular(Radii.sm),
+                              ),
+                              child: Icon(
+                                Icons.delete_outline_rounded,
+                                color: c.critical,
+                                size: 20,
+                              ),
+                            ),
+                            confirmDismiss: (_) => _deleteWithConfirmation(
+                              ctx,
+                              vm,
+                              conv,
+                              l10n,
+                              lang,
+                              userName,
+                            ),
                             child: Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(vertical: Gap.md),
+                              padding: const EdgeInsets.symmetric(vertical: 4),
                               child: Row(
                                 children: [
-                                  Icon(
-                                    PhosphorIconsRegular.chatCircleDots,
-                                    size: 18,
-                                    color: c.accent,
-                                  ),
-                                  const SizedBox(width: Gap.md),
                                   Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          conv.title,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: text.titleSmall,
+                                    child: Pressable(
+                                      key: Key('open_conversation_${conv.id}'),
+                                      onTap: isDeleting
+                                          ? null
+                                          : () {
+                                              Navigator.of(ctx).pop();
+                                              vm.openConversation(
+                                                conv,
+                                                lang: lang,
+                                              );
+                                            },
+                                      borderRadius: BorderRadius.circular(
+                                        Radii.sm,
+                                      ),
+                                      semanticLabel: conv.title,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: Gap.xs,
+                                          vertical: Gap.sm + 2,
                                         ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          '${l10n.messagesCount(conv.messages.length)} · ${l10n.relative(conv.startedAt)}',
-                                          style: text.bodySmall,
+                                        decoration: isActive
+                                            ? BoxDecoration(
+                                                color: c.accentSoft.withValues(
+                                                  alpha: 0.45,
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(
+                                                  Radii.sm,
+                                                ),
+                                              )
+                                            : null,
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              PhosphorIconsRegular
+                                                  .chatCircleDots,
+                                              size: 18,
+                                              color: c.accent,
+                                            ),
+                                            const SizedBox(width: Gap.md),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Row(
+                                                    children: [
+                                                      Expanded(
+                                                        child: Text(
+                                                          conv.title,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style:
+                                                              text.titleSmall,
+                                                        ),
+                                                      ),
+                                                      if (isActive) ...[
+                                                        const SizedBox(
+                                                          width: Gap.xs,
+                                                        ),
+                                                        Container(
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                            horizontal: 6,
+                                                            vertical: 2,
+                                                          ),
+                                                          decoration:
+                                                              BoxDecoration(
+                                                            color: c.accentSoft,
+                                                            borderRadius:
+                                                                BorderRadius
+                                                                    .circular(
+                                                              Radii.pill,
+                                                            ),
+                                                          ),
+                                                          child: Text(
+                                                            l10n
+                                                                .activeConversationBadge,
+                                                            style: text
+                                                                .labelSmall!
+                                                                .copyWith(
+                                                              color: c.accent,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w700,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    '${l10n.messagesCount(conv.messages.length)} · ${l10n.relative(conv.startedAt)}',
+                                                    style: text.bodySmall,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: Gap.xs),
+                                            Icon(
+                                              PhosphorIconsRegular.caretRight,
+                                              size: 16,
+                                              color: c.inkFaint,
+                                            ),
+                                          ],
                                         ),
-                                      ],
+                                      ),
                                     ),
                                   ),
-                                  Icon(
-                                    PhosphorIconsRegular.caretRight,
-                                    size: 16,
-                                    color: c.inkFaint,
+                                  const SizedBox(width: Gap.xs),
+                                  Tooltip(
+                                    message: l10n.deleteConversation,
+                                    child: Pressable(
+                                      key: Key(
+                                        'delete_conversation_${conv.id}',
+                                      ),
+                                      onTap: isDeleting
+                                          ? null
+                                          : () => _deleteWithConfirmation(
+                                                ctx,
+                                                vm,
+                                                conv,
+                                                l10n,
+                                                lang,
+                                                userName,
+                                              ),
+                                      borderRadius: BorderRadius.circular(
+                                        Radii.sm,
+                                      ),
+                                      semanticLabel:
+                                          '${l10n.deleteConversation}: ${conv.title}',
+                                      child: Container(
+                                        width: 40,
+                                        height: 40,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: c.surfaceMuted,
+                                          borderRadius: BorderRadius.circular(
+                                            Radii.sm,
+                                          ),
+                                          border: Border.all(
+                                            color: c.hairline,
+                                          ),
+                                        ),
+                                        child: isDeleting
+                                            ? SizedBox(
+                                                width: 16,
+                                                height: 16,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                  color: c.critical,
+                                                ),
+                                              )
+                                            : Icon(
+                                                Icons.delete_outline_rounded,
+                                                size: 18,
+                                                color: c.critical,
+                                              ),
+                                      ),
+                                    ),
                                   ),
                                 ],
                               ),

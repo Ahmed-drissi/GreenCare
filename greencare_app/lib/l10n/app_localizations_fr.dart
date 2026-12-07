@@ -526,6 +526,26 @@ class AppLocalizationsFr extends AppLocalizations {
   String get newConversation => 'Nouvelle conversation';
 
   @override
+  String get deleteConversation => 'Supprimer la conversation';
+
+  @override
+  String get deleteConversationConfirmTitle => 'Supprimer cette conversation ?';
+
+  @override
+  String get deleteConversationConfirmBody =>
+      'Elle sera définitivement supprimée de votre historique.';
+
+  @override
+  String get deleteAction => 'Supprimer';
+
+  @override
+  String get deleteConversationError =>
+      'Impossible de supprimer la conversation. Réessayez.';
+
+  @override
+  String get activeConversationBadge => 'En cours';
+
+  @override
   String get noHistoryTitle => 'Aucune conversation passée';
 
   @override
