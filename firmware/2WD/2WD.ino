@@ -15,17 +15,16 @@
 #define ON_BLACK HIGH
 #define ON_WHITE LOW
 
-// --- TIMING & SPEEDS ---
-const unsigned long MOVE_DURATION_MS = 220;    // ~5 cm step forward
-const unsigned long STOP_DURATION_MS = 5000;   // 5-second pause between steps
-const unsigned long TURN_180_MS      = 570;    // Exact 180° spin duration
-const unsigned long CLEAR_END_MS     = 450;    // Min forward clearance out of white end-zone
-const unsigned long CLEAR_MAX_MS     = 800;    // Failsafe max clearance time
-const unsigned long END_CONFIRM_MS   = 100;    // Both sensors on white for 100ms = end of line
+// --- TIMING & SPEEDS (Slow & smooth for camera stability) ---
+const unsigned long MOVE_DURATION_MS    = 310;    // ~5 cm step at slower speed (avoids shaking)
+const unsigned long STOP_DURATION_MS    = 5000;   // 5-second pause for Raspberry Pi capture
+const unsigned long TURN_180_MS         = 330;    // Exact 180° spin duration
+const unsigned long BOTH_BLACK_MS       = 80;     // Both sensors on black for 80ms = end bar
+const unsigned long POST_TURN_LOCK_MS   = 500;    // Ignore end-bar right after a 180° turn
 
-const int BASE_SPEED = 125;
-const int TURN_SPEED = 150;
-const int SPIN_SPEED = 185;
+const int BASE_SPEED = 80;                      // Slow, steady forward speed (tune 80-100 if needed)
+const int TURN_SPEED = 105;                     // Gentle steering correction
+const int SPIN_SPEED = 185;                     // Keep enough torque for clean 180° turns
 
 // --- LAP & STATE VARIABLES ---
 const int MAX_LAPS = 2;
@@ -33,10 +32,9 @@ int completedLaps = 0;
 
 bool goingToDestination = true;
 bool isMoving           = true;
-bool sawBlackLine       = false;
-bool clearingTurnZone   = false;
-unsigned long stateStartTime = 0;
-unsigned long whiteStartTime = 0;
+unsigned long stateStartTime    = 0;
+unsigned long bothBlackStart    = 0;
+unsigned long postTurnLockUntil = 0;
 
 void setup() {
   Serial.begin(9600);
@@ -68,90 +66,66 @@ void loop() {
   int L = digitalRead(IR_LEFT);
   int R = digitalRead(IR_RIGHT);
 
-  // --- POST-TURN LOCK: Drive back onto black line before re-arming end detection ---
-  if (clearingTurnZone) {
-    if (L == ON_BLACK || R == ON_BLACK) {
-      followBlackLine(L, R);
-      sawBlackLine = true;
-    } else {
-      moveForward(BASE_SPEED, BASE_SPEED);
-    }
-
-    unsigned long elapsed = currentMillis - stateStartTime;
-    if ((elapsed >= CLEAR_END_MS && sawBlackLine) || elapsed >= CLEAR_MAX_MS) {
-      clearingTurnZone = false;
-      whiteStartTime = 0;
-      stateStartTime = currentMillis;
-    }
-    return;
-  }
-
   if (isMoving) {
-    // 1. Check if either sensor sees the black line
-    if (L == ON_BLACK || R == ON_BLACK) {
-      sawBlackLine = true;
-      whiteStartTime = 0;
-      followBlackLine(L, R);
-    } 
-    else {
-      // Both sensors see WHITE
-      moveForward(BASE_SPEED, BASE_SPEED);
-
-      if (sawBlackLine) {
-        if (whiteStartTime == 0) {
-          whiteStartTime = currentMillis;
-        } 
-        else if (currentMillis - whiteStartTime >= END_CONFIRM_MS) {
-          handleEndOfLine();
+    // 1. Check if BOTH sensors capture BLACK (end-of-track marker)
+    if (L == ON_BLACK && R == ON_BLACK) {
+      if (currentMillis >= postTurnLockUntil) {
+        if (bothBlackStart == 0) {
+          bothBlackStart = currentMillis;
+        } else if (currentMillis - bothBlackStart >= BOTH_BLACK_MS) {
+          bothBlackStart = 0;
+          handleEndMarker();
           return;
         }
       }
+      moveForward(BASE_SPEED, BASE_SPEED);
+    }
+    else {
+      bothBlackStart = 0;
+
+      // 2. Adjust direction when one sensor touches the narrow black line
+      if (L == ON_BLACK && R == ON_WHITE) {
+        turnRight(TURN_SPEED);
+      }
+      else if (L == ON_WHITE && R == ON_BLACK) {
+        turnLeft(TURN_SPEED);
+      }
+      else {
+        moveForward(BASE_SPEED, BASE_SPEED);
+      }
     }
 
-    // 2. Finish 5 cm step -> pause for 5 seconds
+    // 3. Finish ~5 cm step -> pause for 5 seconds for camera capture
     if (currentMillis - stateStartTime >= MOVE_DURATION_MS) {
       stopMotors();
       isMoving = false;
-      whiteStartTime = 0;
+      bothBlackStart = 0;
       stateStartTime = currentMillis;
     }
-  } 
+  }
   else {
     stopMotors();
     if (currentMillis - stateStartTime >= STOP_DURATION_MS) {
       isMoving = true;
+      bothBlackStart = 0;
       stateStartTime = currentMillis;
     }
   }
 }
 
-void followBlackLine(int L, int R) {
-  if (L == ON_BLACK && R == ON_BLACK) {
-    moveForward(BASE_SPEED, BASE_SPEED);
-  } 
-  else if (L == ON_BLACK && R == ON_WHITE) {
-    turnLeft(TURN_SPEED);
-  } 
-  else if (L == ON_WHITE && R == ON_BLACK) {
-    turnRight(TURN_SPEED);
-  }
-}
-
-void handleEndOfLine() {
+void handleEndMarker() {
   stopMotors();
-  delay(400);
-  sawBlackLine = false;
-  whiteStartTime = 0;
+  delay(300);
 
   if (goingToDestination) {
-    Serial.println("[ARRIVED DEST] Executing 180 turn...");
+    Serial.println("[ARRIVED DEST] Both black detected -> Executing 180 turn...");
     execute180Turn();
 
     goingToDestination = false;
-    clearingTurnZone   = true;
     isMoving           = true;
+    postTurnLockUntil  = millis() + POST_TURN_LOCK_MS;
     stateStartTime     = millis();
-  } 
+  }
   else {
     completedLaps++;
     if (completedLaps == 1) {
@@ -160,10 +134,10 @@ void handleEndOfLine() {
 
       Serial.println("START_LAP_2");
       goingToDestination = true;
-      clearingTurnZone   = true;
       isMoving           = true;
+      postTurnLockUntil  = millis() + POST_TURN_LOCK_MS;
       stateStartTime     = millis();
-    } 
+    }
     else {
       Serial.println("LAP_2_DONE:STOP_CAPTURE");
       Serial.println("DAILY_LIMIT_REACHED");
